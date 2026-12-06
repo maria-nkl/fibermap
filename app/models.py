@@ -198,7 +198,7 @@ class ChangeSet(Base):
     title: Mapped[str | None] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(10), default="draft")
     author_id: Mapped[int] = mapped_column(ForeignKey("user.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, server_default=func.now())  # местное время
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
     decided_by_id: Mapped[int | None] = mapped_column(ForeignKey("user.id"))
@@ -223,7 +223,7 @@ class Lock(Base):
 class AuditLog(Base):
     __tablename__ = "audit_log"
     id: Mapped[int] = mapped_column(primary_key=True)
-    ts: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    ts: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, server_default=func.now())  # местное время
     user_id: Mapped[int | None] = mapped_column(ForeignKey("user.id"))
     draft_number: Mapped[str | None] = mapped_column(String(12))
     object_uid: Mapped[str] = mapped_column(String(32), index=True)

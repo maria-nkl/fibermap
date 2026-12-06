@@ -81,7 +81,7 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
             else:
                 tip = _tip(f"Порт {p.n} · {conn}", ["Свободен"], None)
             over = p.connector_id is not None
-            rows.append(f'<g class="row" data-key="{key}" data-tip="{tip}"><rect class="bg" x="{x}" y="{y}" '
+            rows.append(f'<g class="row" data-key="{key}" data-tip="{tip}"><rect class="bg" fill="transparent" x="{x}" y="{y}" '
                         f'width="{bw}" height="{RH}" rx="4"/><text x="{x + 16}" y="{cy + 4.5}" font-size="13" '
                         f'fill="var(--ink)">порт {p.n}</text><text x="{x + bw - 10}" y="{cy + 4.5}" font-size="12" '
                         f'text-anchor="end" fill="{"var(--acc)" if over else "var(--muted)"}" '
@@ -129,7 +129,7 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
             loose = "" if (not free or compact) else (
                 f'<text x="{lx}" y="{cy + 4}" font-size="11.5" font-style="italic" fill="var(--muted)" '
                 f'text-anchor="{"end" if side == "L" else "start"}">лежит концом</text>')
-            rows.append(f'<g class="row" data-key="{key}" data-tip="{tip}"><rect class="bg" x="{bgx}" y="{y}" '
+            rows.append(f'<g class="row" data-key="{key}" data-tip="{tip}"><rect class="bg" fill="transparent" x="{bgx}" y="{y}" '
                         f'width="{bw - 16}" height="{RH}" rx="4"/><text x="{nx}" y="{cy + 4.5}" font-size="13" '
                         f'font-weight="600" fill="var(--ink)" text-anchor="{an}">{f}</text>'
                         f'<circle cx="{dx}" cy="{cy}" r="5.5" fill="{fi["hex"]}" stroke="rgba(0,0,0,.45)"/>'
