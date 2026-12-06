@@ -1,0 +1,57 @@
+{% macro head(kind_text, number, sub, lock, draft, base, tab, tabs, pdf=None, status=None) %}
+<div class="chead">
+  <div class="crow">
+    <div class="ttl">
+      <div class="kind">{{ kind_text }}</div>
+      <h2>{{ number }}</h2>
+      <div class="sub">{{ sub }}</div>
+    </div>
+    <div class="acts">
+      {% if lock %}
+        {% if draft and lock.id == draft.id %}
+          <span class="chip draft">В черновике {{ lock.number }}</span>
+        {% elif lock.status == 'review' %}
+          <span class="chip rev">На проверке · {{ lock.number }}</span>
+        {% else %}
+          <span class="chip draft" title="Автор: {{ lock.author.full_name }}">Заблокирован · {{ lock.number }}</span>
+        {% endif %}
+      {% elif status == 'decommissioned' %}
+        <span class="chip">Выведен из эксплуатации</span>
+      {% elif status == 'draft' %}
+        <span class="chip draft">Черновик</span>
+      {% else %}
+        <span class="chip work">В работе</span>
+      {% endif %}
+      {% if pdf %}<a class="btn" href="{{ pdf }}" target="_blank" rel="noopener">PDF</a>{% endif %}
+      <button class="xbtn" data-close aria-label="Закрыть">×</button>
+    </div>
+  </div>
+  <div class="tabs">
+    {% for key, label in tabs %}
+      <button class="{{ 'on' if tab == key }}" hx-get="{{ base }}?tab={{ key }}" hx-target="#drawer">{{ label }}</button>
+    {% endfor %}
+  </div>
+</div>
+{% endmacro %}
+
+{% macro journal_list(journal) %}
+{% if journal %}
+<ul class="journal">
+  {% for j in journal %}
+  <li><time>{{ j.ts.strftime('%d.%m.%Y %H:%M') }}</time><div>{{ j.text }}<div class="who">{{ j.user.full_name if j.user else '' }}{% if j.draft_number %} · черновик {{ j.draft_number }}{% endif %}</div></div></li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">Записей пока нет. Журнал пополняется при принятии черновиков.</p>
+{% endif %}
+{% endmacro %}
+
+{% macro info(editable, draft, kind) %}
+<div class="info" id="sinfo">
+  {% if editable %}
+    <div class="grow"><b>Режим правки ({{ draft.number }}).</b> Протяните от свободного конца (пустой кружок) к другому свободному {{ 'концу' if kind == 'muff' else 'порту' }}. Клик по линии соединения — выбрать, Delete — удалить.</div>
+  {% else %}
+    <div class="grow">Наведите на волокно — покажем конечные точки на обоих концах. Клик по соединению — подробности.{% if not draft %} Чтобы менять разварку, начните черновик.{% elif draft.status == 'review' %} Черновик на проверке — правка закрыта.{% endif %}</div>
+  {% endif %}
+</div>
+{% endmacro %}

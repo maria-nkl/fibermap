@@ -1,0 +1,42 @@
+{% from "_card.html" import head, journal_list %}
+{% set base = '/cards/node/' ~ n.uid %}
+{{ head('Здание · ' ~ n.number, n.name or 'Без названия', (n.address or 'адрес не указан') ~ ' · кроссов: ' ~ total, lock, draft, base, tab, [('crosses', 'Кроссы по помещениям'), ('props', 'Сведения'), ('jour', 'Журнал')]) }}
+<div class="dbody">
+{% if tab == 'crosses' %}
+  {% if editable %}<p class="row-actions" style="margin-top:0"><button class="btn pri" data-add-cross="{{ n.uid }}">+ кросс</button></p>{% endif %}
+  {% for room in room_names %}
+  <section class="room">
+    <h3 class="h3">{{ room }} <span class="muted">· {{ rooms[room]|length }}</span></h3>
+    <div class="xgrid">
+      {% for x in rooms[room] %}
+      <button class="xtile" data-card="/cards/cross/{{ x.c.uid }}">
+        <span class="xhead"><b>{{ x.c.number }}</b>
+          {% if x.lock %}<span class="chip {{ 'draft' if draft and x.lock.id == draft.id else 'rev' }}">{{ x.lock.number }}</span>{% endif %}</span>
+        <span class="xsub">{{ x.c.location or 'место не указано' }}</span>
+        <span class="xsub">{{ x.type.name }} · {{ x.type.mounting }}</span>
+        <span class="xbar" title="Занято портов: {{ x.used }} из {{ x.cap }}"><i style="width:{{ (100 * x.used / x.cap)|round(1) if x.cap else 0 }}%"></i></span>
+        <span class="xsub">портов занято {{ x.used }} из {{ x.cap }}{% if x.added < x.cap %} · добавлено {{ x.added }}{% endif %}</span>
+        <span class="xsub">{{ ('линии: ' ~ x.lines|join(', ')) if x.lines else 'линии не заведены' }}</span>
+      </button>
+      {% endfor %}
+    </div>
+  </section>
+  {% else %}
+  <p class="muted">В здании нет кроссов.{% if editable %} Добавьте кросс кнопкой выше или удалите здание на вкладке «Сведения».{% endif %}</p>
+  {% endfor %}
+{% elif tab == 'props' %}
+  <div class="props">
+    <div>Номер</div><div>{{ n.number }}</div>
+    <div>Название</div><div><input value="{{ n.name or '' }}" {{ '' if editable else 'disabled' }} data-api-change="PATCH /api/nodes/{{ n.uid }}" data-field="name" data-version="{{ n.version }}"></div>
+    <div>Адрес</div><div><input value="{{ n.address or '' }}" {{ '' if editable else 'disabled' }} data-api-change="PATCH /api/nodes/{{ n.uid }}" data-field="address" data-version="{{ n.version }}"></div>
+    <div>Вид</div><div><input value="{{ n.kind or '' }}" {{ '' if editable else 'disabled' }} data-api-change="PATCH /api/nodes/{{ n.uid }}" data-field="kind" data-version="{{ n.version }}"></div>
+    <div>Доступ</div><div><input value="{{ n.access or '' }}" placeholder="ключи, контакты, режим" {{ '' if editable else 'disabled' }} data-api-change="PATCH /api/nodes/{{ n.uid }}" data-field="access" data-version="{{ n.version }}"></div>
+    <div>Координаты</div><div>{{ '%.6f'|format(n.lat) }}, {{ '%.6f'|format(n.lon) }}</div>
+  </div>
+  {% if editable and not total %}
+  <p class="row-actions"><button class="btn" data-api="DELETE /api/nodes/{{ n.uid }}" data-confirm="Удалить здание {{ n.number }}?" data-after="close">Удалить здание</button></p>
+  {% endif %}
+{% else %}
+  {{ journal_list(journal) }}
+{% endif %}
+</div>

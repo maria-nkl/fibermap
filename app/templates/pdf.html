@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Паспорт {{ obj.number }}</title>
+<style>
+  @page { size: A4 landscape; margin: 12mm; }
+  :root { --ink:#16191d; --muted:#5d646d; --soft:#f2f1ee; --panel:#ffffff; --acc:#c8371e; --acc-soft:#fbe8e3; }
+  body { font: 11px/1.4 "Schibsted Grotesk", Arial, sans-serif; color: var(--ink); margin: 0; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 20px; margin: 8px 0 12px; }
+  .meta span { display: block; color: var(--muted); font-size: 10px; }
+  .scheme { border: 1px solid #ddd; border-radius: 6px; padding: 6px; page-break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 10px; }
+  th, td { border: 1px solid #ccc; padding: 3px 5px; text-align: left; }
+  th { background: #f2f2f2; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 1px solid rgba(0,0,0,.4); vertical-align: -1px; }
+  .foot { margin-top: 10px; color: var(--muted); font-size: 10px; display: flex; justify-content: space-between; }
+  @media screen { body { max-width: 1120px; margin: 24px auto; padding: 0 16px; } }
+</style>
+</head>
+<body>
+  <h1>Паспорт {{ 'муфты' if kind == 'muff' else 'кросса' }} {{ obj.number }}</h1>
+  <div class="meta">{% for k, val in meta %}<div><span>{{ k }}</span>{{ val }}</div>{% endfor %}</div>
+  <div class="scheme">{{ svg|safe }}</div>
+  {% if kind == 'muff' %}
+  <table>
+    <thead><tr><th>№</th><th>Кабель / участок</th><th>Вол.</th><th>Цвет</th><th>Кабель / участок</th><th>Вол.</th><th>Цвет</th></tr></thead>
+    <tbody>{% for r in rows %}<tr><td>{{ r.n }}</td><td>{{ r.a }}</td><td>{{ r.af }}</td><td><span class="dot" style="background:{{ r.ac.hex }}"></span> {{ r.ac.name }}</td><td>{{ r.b }}</td><td>{{ r.bf }}</td><td><span class="dot" style="background:{{ r.bc.hex }}"></span> {{ r.bc.name }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% else %}
+  <table>
+    <thead><tr><th>Порт</th><th>Разъём</th><th>Кабель / участок</th><th>Вол.</th><th>Цвет</th><th>Дальний конец</th></tr></thead>
+    <tbody>{% for r in rows %}<tr><td>{{ r.n }}</td><td>{{ r.conn }}</td><td>{{ r.seg }}</td><td>{{ r.f }}</td><td>{% if r.c %}<span class="dot" style="background:{{ r.c.hex }}"></span> {{ r.c.name }}{% endif %}</td><td>{{ r.far }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+  <div class="foot"><span>Действующая версия · сформировано {{ now if now is defined else '' }}</span><span>Учёт ВОЛС</span></div>
+</body>
+</html>

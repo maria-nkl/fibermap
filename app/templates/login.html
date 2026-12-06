@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Вход · Учёт ВОЛС{% endblock %}
+{% block content %}
+<main class="page narrow">
+  <h1>Вход</h1>
+  <form method="post" action="/login" class="form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label for="login">Логин</label>
+    <input id="login" name="login" autocomplete="username" required autofocus>
+    <label for="password">Пароль</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    {% if error %}<p class="err">{{ error }}</p>{% endif %}
+    <button class="btn pri">Войти</button>
+  </form>
+</main>
+{% endblock %}

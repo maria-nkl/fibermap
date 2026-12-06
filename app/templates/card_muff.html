@@ -1,0 +1,33 @@
+{% from "_card.html" import head, journal_list, info %}
+{% set base = '/cards/muff/' ~ m.uid %}
+{% set entries = v.muff_entries(m) %}
+{% set entries_note = ' (тип рассчитан на ' ~ mt.entries ~ ', вводы добавлены)' if entries > mt.entries else '' %}
+{{ head('Муфта' ~ (' на опоре ' ~ pole.number if pole else ''), m.number, mt.name ~ ' · ' ~ mt.purpose ~ ' · вводов ' ~ segs|length ~ ' из ' ~ entries ~ entries_note, lock, draft, base, tab, [('scheme', 'Схема разварки'), ('props', 'Сведения'), ('jour', 'Журнал')], pdf=base ~ '/pdf') }}
+<div class="dbody">
+{% if tab == 'scheme' %}
+  <div class="stats">
+    <div class="stat"><b>{{ stats.spl }}</b><span>сварок из {{ mt.max_splices }}</span></div>
+    <div class="stat"><b>{{ stats.loose }}</b><span>лежат концом</span></div>
+    <div class="stat"><b>{{ segs|length }} / {{ entries }}</b><span>вводов{{ ' (по типу ' ~ mt.entries ~ ')' if entries > mt.entries }}</span></div>
+    <div class="stat"><b>{{ stats.lines }}</b><span>линии</span></div>
+  </div>
+  {{ info(editable, draft, 'muff') }}
+  <div class="scheme {{ 'edit' if editable }}" data-kind="muff" data-place="{{ m.uid }}" data-reload="{{ base }}?tab=scheme">{{ svg|safe }}</div>
+  {% if editable %}
+  <p class="row-actions"><button class="btn" data-api="DELETE /api/muffs/{{ m.uid }}" data-confirm="Удалить муфту {{ m.number }}? Участки линии объединятся." data-after="close">Удалить муфту</button></p>
+  {% endif %}
+{% elif tab == 'props' %}
+  <div class="props">
+    <div>Номер</div><div>{{ m.number }}</div>
+    <div>Тип муфты</div><div>{{ mt.name }} ({{ mt.purpose }}), до {{ mt.max_splices }} сварок</div>
+    <div>Опора</div><div>{% if pole %}{{ pole.number }}{% if pole.pole_type_id in v.pole_types %} · {{ v.pole_types[pole.pole_type_id].name }}{% endif %}{% else %}— (грунт/стена){% endif %}</div>
+    <div>Координаты</div><div>{{ '%.6f'|format(m.lat) }}, {{ '%.6f'|format(m.lon) }}</div>
+    <div>Дата монтажа</div><div>{{ m.mounted_on.strftime('%d.%m.%Y') if m.mounted_on else '—' }}</div>
+    <div>Вводы</div><div>{% for sg in segs %}{{ v.seg_name(sg.uid) }} — запас {{ (m.reserves or {}).get(sg.uid, 0) }} м{% if not loop.last %}; {% endif %}{% endfor %}</div>
+    <div>Блокировка</div><div>{{ lock.number ~ ' (' ~ lock.author.full_name ~ ')' if lock else 'нет' }}</div>
+    <div>Опору удалить</div><div>нельзя, пока на ней стоит муфта</div>
+  </div>
+{% else %}
+  {{ journal_list(journal) }}
+{% endif %}
+</div>

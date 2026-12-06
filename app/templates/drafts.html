@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Черновики · Учёт ВОЛС{% endblock %}
+{% block content %}
+<main class="page">
+  <h1>Черновики</h1>
+  <div class="tw"><table class="tbl">
+    <thead><tr><th>Номер</th><th>Описание</th><th>Статус</th><th>Автор</th><th>Создан</th><th></th></tr></thead>
+    <tbody>
+    {% for d in rows %}
+      <tr>
+        <td><a href="/drafts/{{ d.id }}"><b>{{ d.number }}</b></a></td>
+        <td>{{ d.title or '' }}{% if d.comment %}<div class="muted">Комментарий: {{ d.comment }}</div>{% endif %}</td>
+        <td><span class="chip {{ 'draft' if d.status == 'draft' else 'rev' }}">{{ d.status_label }}</span></td>
+        <td>{{ d.author.full_name }}</td>
+        <td class="num">{{ d.created_at.strftime('%d.%m.%Y %H:%M') }}</td>
+        <td>{% if user.can_edit %}<form method="post" action="/drafts/{{ d.id }}/open"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Открыть на карте</button></form>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">Открытых черновиков нет.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if closed %}
+  <h2>Закрытые</h2>
+  <div class="tw"><table class="tbl">
+    <thead><tr><th>Номер</th><th>Описание</th><th>Итог</th><th>Автор</th><th>Решение</th></tr></thead>
+    <tbody>{% for d in closed %}<tr><td>{{ d.number }}</td><td>{{ d.title or '' }}</td><td>{{ d.status_label }}</td><td>{{ d.author.full_name }}</td><td class="num">{{ d.decided_at.strftime('%d.%m.%Y %H:%M') if d.decided_at else '' }}{% if d.decided_by %} · {{ d.decided_by.full_name }}{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+</main>
+{% endblock %}
