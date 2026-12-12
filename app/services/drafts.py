@@ -90,8 +90,10 @@ def acquire(s: Session, draft: ChangeSet, key: str) -> None:
         s.flush()
 
 
-def _ensure_editable(draft: ChangeSet) -> None:
-    if draft.status != "draft":
+def _ensure_editable(s: Session, draft: ChangeSet) -> None:
+    if draft.status != "draft" and not (
+        draft.status == "review" and s.info.get("review_draft_id") == draft.id
+    ):
         raise DraftError(f"Черновик {draft.number} в статусе «{draft.status_label}» — правка закрыта")
 
 
@@ -101,7 +103,7 @@ _SKIP = {"id", "draft_id"}
 
 def writable(s: Session, draft: ChangeSet, obj):
     """Возвращает копию объекта в черновике (создаёт при первой правке) и ставит блокировку."""
-    _ensure_editable(draft)
+    _ensure_editable(s, draft)
     acquire(s, draft, lock_key(obj))
     if obj.draft_id == draft.id:
         obj.version += 1
@@ -118,9 +120,12 @@ def writable(s: Session, draft: ChangeSet, obj):
 
 
 def create(s: Session, draft: ChangeSet, model: type, **fields):
-    _ensure_editable(draft)
+    _ensure_editable(s, draft)
     if model in PREFIX and "number" not in fields:
-        fields["number"] = next_number(s, PREFIX[model])
+        number = next_number(s, PREFIX[model])
+        while model is Muff and s.scalar(select(Muff.id).where(Muff.number == number).limit(1)) is not None:
+            number = next_number(s, PREFIX[model])
+        fields["number"] = number
     obj = model(uid=new_uid(), draft_id=draft.id, **fields)
     acquire(s, draft, lock_key(obj))
     s.add(obj)
@@ -149,9 +154,11 @@ def start(s: Session, user: User, title: str | None = None) -> ChangeSet:
 
 
 def submit(s: Session, draft: ChangeSet) -> None:
-    _ensure_editable(draft)
+    _ensure_editable(s, draft)
     if not changed_rows(s, draft):
         raise DraftError("В черновике нет изменений")
+    from app.services.validation import ensure_ready
+    ensure_ready(s, draft)
     draft.status = "review"
     draft.submitted_at = datetime.now()
 
@@ -204,6 +211,8 @@ def accept(s: Session, draft: ChangeSet, admin: User) -> int:
         raise DraftError("Принимать черновики может только администратор")
     if draft.status != "review":
         raise DraftError("Принять можно только черновик на проверке")
+    from app.services.validation import ensure_ready
+    ensure_ready(s, draft)
     from app.services.describe import diff_entries
     entries = diff_entries(s, draft)
     n = 0

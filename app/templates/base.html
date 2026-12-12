@@ -23,7 +23,7 @@
     {% if user and user.can_edit %}
       {% if not draft %}
         <span class="chip work">Действующая версия</span>
-        <form method="post" action="/drafts"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn pri">Начать черновик</button></form>
+        <form method="post" action="/drafts"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn pri">Начать редактирование</button></form>
       {% elif draft.status == 'draft' %}
         <a class="chip draft" href="/drafts/{{ draft.id }}">Черновик {{ draft.number }}</a>
         <form method="post" action="/drafts/{{ draft.id }}/submit"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn acc">Отправить на проверку</button></form>
@@ -36,7 +36,7 @@
   </div>
   {% if user %}
   <nav class="nav">
-    <a href="/drafts">Черновики</a>
+    {% if user.can_edit %}<a href="/drafts">Черновики</a>{% endif %}
     {% if user.is_admin %}<a href="/admin">Администрирование</a>{% endif %}
     <span class="user">{{ user.full_name }} · {{ ROLES[user.role]|lower }}</span>
     <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="linkbtn">Выход</button></form>

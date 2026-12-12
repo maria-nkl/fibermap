@@ -27,4 +27,5 @@ async def _need_login(request: Request, exc: NeedLogin):
 
 @app.exception_handler(DraftError)
 async def _draft_error(request: Request, exc: DraftError):
-    return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
+    return JSONResponse({"detail": str(exc), "affected": getattr(exc, "affected", None)},
+                        status_code=exc.status_code)

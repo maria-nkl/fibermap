@@ -1,4 +1,4 @@
-{% from "_card.html" import head, journal_list, info %}
+{% from "_card.html" import head, journal_list, info, entry_lengths, scheme_controls %}
 {% set base = '/cards/cross/' ~ c.uid %}
 {% set place = [c.room, c.location]|select|join(', ') %}
 {{ head('Кросс · ' ~ (c.room or 'помещение не указано'), c.number, (node.name or node.number) ~ (', ' ~ node.address if node.address else '') ~ (' · ' ~ c.location if c.location else ''), lock, draft, base, tab, [('scheme', 'Порты и разварка'), ('props', 'Сведения'), ('jour', 'Журнал')], pdf=base ~ '/pdf') }}
@@ -27,17 +27,21 @@
         {% if p.state == 'na' %}
           <button class="port na" data-port="{{ p.n }}" title="Порт {{ p.n }} не добавлен{{ ' — клик, чтобы добавить' if editable }}"><b>{{ p.n }}</b><small>{{ '+' if editable else '' }}</small></button>
         {% elif p.state == 'occ' %}
-          <button class="port occ" data-port="{{ p.n }}" style="--c:{{ p.hex }}" title="{{ p.title }}"><i></i><b>{{ p.n }}{{ '*' if p.over }}</b><small>в.{{ p.fiber }}</small></button>
+          <button class="port occ" data-port="{{ p.n }}" style="--c:{{ p.hex }}" title="{{ p.title }}" data-connector="{{ p.connector_id or '' }}"><i></i><b>{{ p.n }}{{ '*' if p.over }}</b><small>в.{{ p.fiber }}</small></button>
         {% else %}
-          <button class="port free" data-port="{{ p.n }}" title="{{ p.title }}"><b>{{ p.n }}{{ '*' if p.over }}</b><small>своб.</small>{% if editable %}<span class="pdel" data-del-port="{{ p.n }}" title="Удалить порт {{ p.n }}" role="button" aria-label="Удалить порт {{ p.n }}">×</span>{% endif %}</button>
+          <button class="port free" data-port="{{ p.n }}" title="{{ p.title }}" data-connector="{{ p.connector_id or '' }}"><b>{{ p.n }}{{ '*' if p.over }}</b><small>своб.</small>{% if editable %}<span class="pdel" data-del-port="{{ p.n }}" title="Удалить порт {{ p.n }}" role="button" aria-label="Удалить порт {{ p.n }}">×</span>{% endif %}</button>
         {% endif %}
       {% endfor %}
       </div>
     </div>
     {% endfor %}
   </div>
+  {% if editable %}<div class="row-actions" hidden id="portSettings">
+    <button class="btn" type="button" id="portConnector">Сменить разъём порта</button>
+  </div>{% endif %}
   <div class="h3">Схема: волокна → порты</div>
   {{ info(editable, draft, 'cross') }}
+  {{ scheme_controls() }}
   <div class="scheme {{ 'edit' if editable }}" data-kind="cross" data-place="{{ c.uid }}" data-reload="{{ base }}?tab=scheme">{{ svg|safe }}</div>
 {% elif tab == 'props' %}
   <div class="props">
@@ -47,11 +51,20 @@
     <div>Место в помещении</div><div><input id="loc" value="{{ c.location or '' }}" placeholder="стойка, юнит, шкаф" {{ '' if editable else 'disabled' }} data-api-change="PATCH /api/crosses/{{ c.uid }}" data-field="location" data-version="{{ c.version }}"></div>
     <div>Тип кросса</div><div>{% if editable %}<select class="sel" data-api-change="PATCH /api/crosses/{{ c.uid }}" data-field="cross_type_id" data-version="{{ c.version }}">{% for t in v.cross_types.values() if not t.is_deleted %}<option value="{{ t.id }}" {{ 'selected' if t.id == ct.id }}>{{ t.name }} ({{ t.capacity }} портов, {{ t.mounting }})</option>{% endfor %}</select><div class="muted">Новая ёмкость не может быть меньше заведённых волокон ({{ fibers }}) и номера последнего порта.</div>{% else %}{{ ct.name }} · {{ ct.mounting }}{% endif %}</div>
     <div>Ёмкость</div><div>{{ cap }} портов, добавлено {{ added }}</div>
-    <div>Разъём по умолчанию</div><div>{{ v.cross_connector(c) }}</div>
-    <div>Заведённые кабели</div><div>{% for sg in segs %}{{ v.seg_name(sg.uid) }} ({{ v.seg_capacity(sg) }} вол.){% if not loop.last %}, {% endif %}{% else %}нет{% endfor %}</div>
+    <div>Разъём по умолчанию</div><div>
+      {% if editable %}
+      <select aria-label="Разъём кросса" data-api-change="PATCH /api/crosses/{{ c.uid }}" data-field="connector_id" data-version="{{ c.version }}">
+        <option value="">По типу кросса</option>
+        {% for x in v.connectors.values() if not x.is_deleted or x.id == c.connector_id %}
+        <option value="{{ x.id }}" {{ 'selected' if x.id == c.connector_id }}>{{ x.label }}</option>{% endfor %}
+      </select>
+      {% else %}{{ v.cross_connector(c) }}{% endif %}
+    </div>
+    <div>Заведённые кабели</div><div>{% for sg in segs %}<button class="linkish" data-card="/cards/cable/{{ sg.cable_uid }}">{{ v.cable_label(sg.cable_uid) }}</button> ({{ v.seg_capacity(sg) }} вол.){% if not loop.last %}, {% endif %}{% else %}нет{% endfor %}</div>
     <div>Проверка ёмкости</div><div>{{ fibers }} вол. ≤ {{ cap }} портов — {{ 'в норме' if fibers <= cap else 'превышение' }}</div>
     <div>Блокировка</div><div>{{ lock.number ~ ' (' ~ lock.author.full_name ~ ')' if lock else 'нет' }}</div>
   </div>
+  {{ entry_lengths(v, c, segs, c.internal_lengths or {}, editable, "Длина кабеля внутри здания") }}
   {% if editable %}
   <p class="row-actions">
     {% if segs %}

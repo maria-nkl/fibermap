@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from datetime import date
+from math import isfinite
 
 from sqlalchemy.orm import Session
 
 from app import config
 from app.models import Cable, ChangeSet, Cross, Muff, Node, Ownership, Pole, Port, Segment, Splice
 from app.services import geometry
-from app.services.drafts import DraftError, NotFound, check_version, create, remove, writable
+from app.services.drafts import DraftError, LockedError, NotFound, check_version, create, remove, writable
 from app.services.view import NetView
 
 
@@ -25,17 +26,20 @@ def _need(d: dict, uid: str, what: str):
 # --------------------------------------------------------------------------- опоры
 def create_pole(s: Session, draft: ChangeSet, lat: float, lon: float, pole_type_id: int | None = None,
                 owner_id: int | None = None, marking: str | None = None) -> Pole:
+    if owner_id is not None:
+        _check_owner(_view(s, draft), owner_id, "owns_poles")
     return create(s, draft, Pole, lat=lat, lon=lon, pole_type_id=pole_type_id, owner_id=owner_id, marking=marking)
 
 
-def move_pole(s: Session, draft: ChangeSet, uid: str, lat: float, lon: float, version: int | None = None) -> Pole:
-    """Перемещение опоры. Геометрия линий не меняется (решение заказчика)."""
+def move_pole(s: Session, draft: ChangeSet, uid: str, lat: float, lon: float, version: int | None = None,
+              confirmed: list[str] | None = None) -> Pole:
+    """Перемещает опору, установленные на ней муфты и связанные участки."""
     v = _view(s, draft)
     p = _need(v.poles, uid, "Опора")
     check_version(p, version)
-    w = writable(s, draft, p)
-    w.lat, w.lon = lat, lon
-    return w
+    objects = [p, *(m for m in v.muffs.values() if m.pole_uid == uid)]
+    _move_linked(s, draft, v, objects, [lon, lat], None, set(confirmed or []))
+    return _view(s, draft).poles[uid]
 
 
 def delete_pole(s: Session, draft: ChangeSet, uid: str) -> None:
@@ -174,6 +178,10 @@ def update_cross(s: Session, draft: ChangeSet, uid: str, version: int | None = N
             raise DraftError(f"Ёмкость {ct.capacity} меньше заведённых волокон ({fibers})")
         if ct.capacity < top:
             raise DraftError(f"Ёмкость {ct.capacity} меньше номера добавленного порта {top} — удалите лишние порты")
+    if fields.get("connector_id") is not None:
+        connector = v.connectors.get(fields["connector_id"])
+        if not connector or connector.is_deleted:
+            raise DraftError("Неизвестный тип разъёма")
     w = writable(s, draft, c)
     for k in ("location", "room", "name", "connector_id", "cross_type_id"):
         if k in fields and (k != "cross_type_id" or fields[k] is not None):
@@ -276,6 +284,8 @@ def _pick_cross_type(v: NetView, need: int) -> int:
     """Наименьший тип кросса, в который помещается need волокон."""
     alive = [t for t in v.cross_types.values() if not t.is_deleted]
     fits = sorted((t for t in alive if t.capacity >= need), key=lambda t: t.capacity)
+    if not alive:
+        raise DraftError("В справочнике нет типов кроссов")
     return (fits[0] if fits else max(alive, key=lambda t: t.capacity)).id
 
 
@@ -327,28 +337,31 @@ def _check_cross_capacity(v: NetView, cross_uid: str, extra: int) -> None:
 def create_cable(s: Session, draft: ChangeSet, coords: list[list[float]], mark_id: int, owner_id: int, lay_id: int,
                  name: str | None = None, year: int | None = None, a_uid: str | None = None,
                  b_uid: str | None = None, pole_type_id: int | None = None, pole_owner_id: int | None = None,
-                 auto_poles: bool = True) -> Cable:
+                 auto_poles: bool = True, allow_unfinished: bool = False) -> Cable:
     """Линия рисуется от муфты/кросса до муфты/кросса; концы привязываются к ним.
     Конец в здании без выбранного кросса получает новый кросс (cable.new_crosses — номера).
     Для воздушной прокладки на промежуточных вершинах автоматически ставятся опоры (cable.new_poles — сколько)."""
     v = _view(s, draft)
-    if len(coords) < 2:
-        raise DraftError("Линия должна содержать хотя бы две точки")
+    _check_geometry(coords)
     if mark_id not in v.marks or lay_id not in v.lays or owner_id not in v.orgs:
         raise DraftError("Не заполнены марка, владелец или тип прокладки")
+    _check_owner(v, owner_id, "owns_cables")
+    if pole_owner_id is not None and v.lays[lay_id].code == "air":
+        _check_owner(v, pole_owner_id, "owns_poles")
     cap = v.marks[mark_id].capacity
     new_crosses: list[str] = []
     a = _endpoint(s, draft, v, coords[0], a_uid, cap, new_crosses)
     b = _endpoint(s, draft, v, coords[-1], b_uid, cap, new_crosses)
-    if not a or not b:
+    if not allow_unfinished and (not a or not b):
         raise DraftError("Начало и конец линии должны быть на муфте или в здании (кроссе)")
-    if a == b:
+    if a and a == b:
         raise DraftError("Начало и конец линии совпадают")
     new_entries: list[str] = []
     for p in (a, b):
         if p in v.crosses:
-            _check_cross_capacity(v, p, cap)
-        else:
+            if not allow_unfinished:
+                _check_cross_capacity(v, p, cap)
+        elif p in v.muffs:
             m = v.muffs[p]
             used = len(v.segs_at(p))
             if used + 1 > v.muff_entries(m):
@@ -356,12 +369,15 @@ def create_cable(s: Session, draft: ChangeSet, coords: list[list[float]], mark_i
                 writable(s, draft, m).entries = used + 1
                 new_entries.append(m.number)
     geom = [list(c) for c in coords]
-    geom[0], geom[-1] = v.place_xy(a), v.place_xy(b)
+    for index, end in ((0, a), (-1, b)):
+        if end:
+            geom[index] = v.place_xy(end)
+    _check_geometry(geom)
     new_poles = 0
     if auto_poles and v.lays[lay_id].code == "air":
         geom, new_poles = _ensure_poles(s, draft, v, geom, pole_type_id, pole_owner_id)
     cable = create(s, draft, Cable, mark_id=mark_id, owner_id=owner_id, status="draft", name=name, year=year)
-    create(s, draft, Segment, cable_uid=cable.uid, n=1, a_uid=a, b_uid=b, geom=geom, lay_id=lay_id,
+    create(s, draft, Segment, cable_uid=cable.uid, n=1, a_uid=a or "", b_uid=b or "", geom=geom, lay_id=lay_id,
            pole_uids=_auto_poles(v, geom))
     cable.new_poles = new_poles
     cable.new_crosses = new_crosses
@@ -369,19 +385,108 @@ def create_cable(s: Session, draft: ChangeSet, coords: list[list[float]], mark_i
     return cable
 
 
+def _check_owner(v: NetView, owner_id: int, role: str) -> None:
+    org = v.orgs.get(owner_id)
+    if not org or org.is_deleted or not getattr(org, role):
+        raise DraftError("Выберите организацию из соответствующего списка собственников")
+
+
+def _check_geometry(coords: list[list[float]]) -> None:
+    if len(coords) < 2:
+        raise DraftError("Линия должна содержать хотя бы две точки")
+    if any(len(p) != 2 or not all(isfinite(x) for x in p) or abs(p[0]) > 180 or abs(p[1]) > 90 for p in coords):
+        raise DraftError("Некорректные координаты линии")
+    if any(a == b for a, b in zip(coords, coords[1:])):
+        raise DraftError("У линии есть пролёт нулевой длины")
+
+
+def _vertex_objects(v: NetView, sg: Segment, index: int) -> list:
+    point = sg.geom[index]
+    endpoint = sg.a_uid if index == 0 else sg.b_uid if index == len(sg.geom) - 1 else None
+    poles = {uid for uid in sg.pole_uids or [] if uid in v.poles
+             and geometry.dist_m(point, [v.poles[uid].lon, v.poles[uid].lat]) <= config.POLE_ON_LINE_M}
+    muff = v.muffs.get(endpoint)
+    if muff and muff.pole_uid in v.poles:
+        poles.add(muff.pole_uid)
+    objects = [v.poles[uid] for uid in sorted(poles)]
+    objects.extend(m for m in v.muffs.values() if m.uid == endpoint or m.pole_uid in poles)
+    if endpoint in v.crosses:
+        objects.append(v.nodes[v.crosses[endpoint].node_uid])
+    return objects
+
+
+def _move_linked(s: Session, draft: ChangeSet, v: NetView, objects: list, dest: list[float],
+                 source: Segment | None, confirmed: set[str]) -> None:
+    places = {obj.uid for obj in objects if isinstance(obj, Muff)}
+    buildings = {obj.uid for obj in objects if isinstance(obj, Node)}
+    places.update(c.uid for c in v.crosses.values() if c.node_uid in buildings)
+    poles = {obj.uid: obj for obj in objects if isinstance(obj, Pole)}
+    updated = {}
+    for seg in v.segments.values():
+        indices = {i for i, point in enumerate(seg.geom)
+                   if any(uid in (seg.pole_uids or []) and
+                          geometry.dist_m(point, [p.lon, p.lat]) <= config.POLE_ON_LINE_M
+                          for uid, p in poles.items())}
+        if seg.a_uid in places:
+            indices.add(0)
+        if seg.b_uid in places:
+            indices.add(len(seg.geom) - 1)
+        if indices:
+            updated[seg.uid] = (seg, [list(dest) if i in indices else p for i, p in enumerate(seg.geom)])
+    for seg, geom in updated.values():
+        try:
+            _check_geometry(geom)
+        except DraftError as error:
+            raise DraftError(f"Перенос невозможен на участке {v.seg_name(seg.uid)}. {error}") from error
+    affected = {sg.cable_uid for sg, _ in updated.values()}
+    if source:
+        affected.discard(source.cable_uid)
+    if affected - confirmed:
+        labels = [v.cables[uid].number for uid in sorted(affected)]
+        error = LockedError("Перенос затронет линии: " + ", ".join(sorted(labels)))
+        error.affected = sorted(affected)
+        raise error
+    for seg, geom in updated.values():
+        if source is None or seg.uid != source.uid:
+            writable(s, draft, seg).geom = geom
+    for obj in objects:
+        w = writable(s, draft, obj)
+        w.lon, w.lat = dest
+
+
 def update_segment_geom(s: Session, draft: ChangeSet, seg_uid: str, coords: list[list[float]],
-                        version: int | None = None) -> Segment:
+                        version: int | None = None, moved_index: int | None = None,
+                        confirmed: list[str] | None = None) -> Segment:
     v = _view(s, draft)
     sg = _need(v.segments, seg_uid, "Участок")
     check_version(sg, version)
-    if len(coords) < 2:
-        raise DraftError("Слишком мало точек")
+    _check_geometry(coords)
     geom = [list(c) for c in coords]
-    geom[0], geom[-1] = v.place_xy(sg.a_uid), v.place_xy(sg.b_uid)
-    spans = _remap_spans(sg.geom, v.spans(sg), geom)
+    if moved_index is not None:
+        if (len(geom) != len(sg.geom) or not 0 <= moved_index < len(geom)
+                or any(a != b for i, (a, b) in enumerate(zip(geom, sg.geom)) if i != moved_index)):
+            raise DraftError("Геометрия участка изменилась. Обновите карту")
+        if geom[moved_index] != sg.geom[moved_index]:
+            objects = _vertex_objects(v, sg, moved_index)
+            if objects:
+                _move_linked(s, draft, v, objects, geom[moved_index], sg, set(confirmed or []))
+                v = _view(s, draft)
+    w = writable(s, draft, sg)
+    for index, attr in ((0, "a_uid"), (-1, "b_uid")):
+        end = getattr(sg, attr)
+        if not end:
+            end = _endpoint(s, draft, v, geom[index], None, v.seg_capacity(sg), [])
+            if end and end != getattr(w, "b_uid" if attr == "a_uid" else "a_uid"):
+                setattr(w, attr, end)
+                if end in v.muffs and len(v.segs_at(end)) >= v.muff_entries(v.muffs[end]):
+                    writable(s, draft, v.muffs[end]).entries = len(v.segs_at(end)) + 1
+        if getattr(w, attr):
+            geom[index] = v.place_xy(getattr(w, attr))
+    _check_geometry(geom)
+    spans = v.spans(sg) if moved_index is not None else _remap_spans(sg.geom, v.spans(sg), geom)
     owner = next((v.poles[u].owner_id for u in sg.pole_uids or [] if u in v.poles), None)
     geom, _ = _ensure_poles(s, draft, v, geom, None, owner, _air_vertices(v, spans))
-    w = writable(s, draft, sg)
+    _check_geometry(geom)
     w.geom = geom
     _set_spans(w, spans)
     w.pole_uids = _poles_on(v, geom, set(sg.pole_uids or []) | set(_auto_poles(v, geom)))
@@ -423,10 +528,24 @@ def update_segment(s: Session, draft: ChangeSet, seg_uid: str, **fields) -> Segm
     for k in ("reserve_m", "fact_len_m", "depth_m", "height_m"):
         if k in fields:
             setattr(w, k, fields[k])
-    if "mark_id" in fields and fields["mark_id"] is not None:
-        if v.marks[fields["mark_id"]].capacity != v.marks[v.cables[sg.cable_uid].mark_id].capacity:
-            raise DraftError("Ёмкость марки участка должна совпадать с ёмкостью кабеля")
-        w.mark_id = fields["mark_id"]
+    if "mark_id" in fields:
+        mark_id = fields["mark_id"]
+        mark = v.marks.get(mark_id or v.cables[sg.cable_uid].mark_id)
+        if not mark or (mark_id and mark.is_deleted):
+            raise DraftError("Неизвестная марка кабеля")
+        port_fibers = [p.fiber for uid in (sg.a_uid, sg.b_uid)
+                       for p in v.ports_by_cross.get(uid, []) if p.seg_uid == sg.uid]
+        splice_fibers = [fiber for uid in (sg.a_uid, sg.b_uid) for sp in v.splices_by_place.get(uid, [])
+                         for seg, fiber in ((sp.a_seg, sp.a_fiber), (sp.b_seg, sp.b_fiber)) if seg == sg.uid]
+        if max(port_fibers + splice_fibers, default=0) > mark.capacity:
+            raise DraftError("Новая марка не вмещает подключённые волокна. Сначала измените разварку")
+        if any((o.date_to is None or o.date_to > date.today()) and o.f_to > mark.capacity
+               for o in v.own_by_cable.get(sg.cable_uid, [])):
+            raise DraftError("Новая марка не вмещает диапазон переданных волокон")
+        for uid in (sg.a_uid, sg.b_uid):
+            if uid in v.crosses:
+                _check_cross_capacity(v, uid, mark.capacity - v.seg_capacity(sg))
+        w.mark_id = mark_id
     return w
 
 
@@ -443,26 +562,93 @@ def set_ownership(s: Session, draft: ChangeSet, cable_uid: str, f_from: int, f_t
     """Передача диапазона волокон: пересекающиеся активные записи закрываются датой."""
     v = _view(s, draft)
     c = _need(v.cables, cable_uid, "Линия")
-    cap = v.marks[c.mark_id].capacity
+    cap = min((v.seg_capacity(sg) for sg in v.segs_by_cable[cable_uid]), default=v.marks[c.mark_id].capacity)
+    org = v.orgs.get(org_id)
+    if not org or org.is_deleted:
+        raise DraftError("Неизвестная организация")
     if not 1 <= f_from <= f_to <= cap:
         raise DraftError(f"Диапазон должен быть в пределах 1–{cap}")
     today = date.today()
     for o in v.own_by_cable.get(cable_uid, []):
-        if o.date_to is None and not (o.f_to < f_from or o.f_from > f_to):
+        if o.f_to < f_from or o.f_from > f_to:
+            continue
+        if o.date_from and o.date_from > today and (o.date_to is None or o.date_to > o.date_from):
+            raise DraftError("Диапазон пересекается с запланированной арендой")
+        if o.active:
+            previous_end = o.date_to
             w = writable(s, draft, o)
             w.date_to = today
             # остатки старого диапазона вне нового сохраняются за прежним владельцем
             if o.f_from < f_from:
                 create(s, draft, Ownership, cable_uid=cable_uid, f_from=o.f_from, f_to=f_from - 1, org_id=o.org_id,
-                       date_from=today, basis=o.basis)
+                       date_from=today, date_to=previous_end, basis=o.basis)
             if o.f_to > f_to:
                 create(s, draft, Ownership, cable_uid=cable_uid, f_from=f_to + 1, f_to=o.f_to, org_id=o.org_id,
-                       date_from=today, basis=o.basis)
+                       date_from=today, date_to=previous_end, basis=o.basis)
     return create(s, draft, Ownership, cable_uid=cable_uid, f_from=f_from, f_to=f_to, org_id=org_id,
                   date_from=today, basis=basis)
 
 
+def update_ownership(s: Session, draft: ChangeSet, uid: str, org_id: int, f_from: int, f_to: int,
+                     basis: str | None, date_from: date | None, date_to: date | None) -> Ownership:
+    v = _view(s, draft)
+    record = next((o for rows in v.own_by_cable.values() for o in rows if o.uid == uid), None)
+    if record is None:
+        raise NotFound("Запись аренды не найдена")
+    cap = min(v.seg_capacity(sg) for sg in v.segs_by_cable[record.cable_uid])
+    if not 1 <= f_from <= f_to <= cap:
+        raise DraftError(f"Диапазон должен быть в пределах 1–{cap}")
+    if org_id not in v.orgs or v.orgs[org_id].is_deleted:
+        raise DraftError("Неизвестная организация")
+    if date_to and date_from and date_to < date_from:
+        raise DraftError("Дата окончания раньше даты начала")
+    if any(o.uid != uid and o.f_from <= f_to and o.f_to >= f_from
+           and max(date_from or date.min, o.date_from or date.min) < min(date_to or date.max, o.date_to or date.max)
+           for o in v.own_by_cable[record.cable_uid]):
+        raise DraftError("Номера волокон и даты пересекаются с другой записью аренды")
+    w = writable(s, draft, record)
+    w.org_id, w.f_from, w.f_to, w.basis = org_id, f_from, f_to, basis
+    w.date_from, w.date_to = date_from, date_to
+    return w
+
+
+def set_entry_length(s: Session, draft: ChangeSet, uid: str, seg_uid: str, meters: float | None) -> None:
+    v = _view(s, draft)
+    if seg_uid not in {sg.uid for sg in v.segs_at(uid)}:
+        raise DraftError("Участок не заведён в этот объект")
+    obj = _need(v.muffs | v.crosses, uid, "Муфта или кросс")
+    field = "reserves" if isinstance(obj, Muff) else "internal_lengths"
+    values = dict(getattr(obj, field) or {})
+    if meters is None:
+        values.pop(seg_uid, None)
+    else:
+        values[seg_uid] = meters
+    setattr(writable(s, draft, obj), field, values)
+
+
 # --------------------------------------------------------------------------- муфты
+def update_muff(s: Session, draft: ChangeSet, uid: str, version: int | None, **fields) -> Muff:
+    v = _view(s, draft)
+    m = _need(v.muffs, uid, "Муфта")
+    check_version(m, version)
+    w = writable(s, draft, m)
+    if "number" in fields:
+        number = (fields["number"] or "").strip()
+        if not number or any(x.uid != uid and x.number.casefold() == number.casefold() for x in v.muffs.values()):
+            raise DraftError("Укажите уникальное обозначение муфты")
+        w.number = number
+    if fields.get("muff_type_id") is not None:
+        mt = v.muff_types.get(fields["muff_type_id"])
+        if not mt or mt.is_deleted:
+            raise DraftError("Неизвестный тип муфты")
+        if len(v.splices_by_place.get(uid, [])) > mt.max_splices:
+            raise DraftError("Тип муфты не вмещает существующие сварки")
+        w.muff_type_id = mt.id
+        used = len(v.segs_at(uid))
+        w.entries = used if used > mt.entries else None
+    return w
+
+
 def place_muff(s: Session, draft: ChangeSet, lat: float, lon: float, muff_type_id: int,
                seg_uid: str | None = None, mounted_on: date | None = None) -> Muff:
     """Установка муфты в пролёт: участок делится на два, создаются прямые сварки 1→1 … N→N."""
@@ -478,6 +664,32 @@ def place_muff(s: Session, draft: ChangeSet, lat: float, lon: float, muff_type_i
                 [p.lon, p.lat], pt) < geometry.dist_m([pole.lon, pole.lat], pt)):
             pole = p
     spans = v.spans(sg)
+    open_end = min(((geometry.dist_m(sg.geom[i], pt), i) for i, uid in ((0, sg.a_uid), (-1, sg.b_uid)) if not uid),
+                   default=None)
+    if open_end and open_end[0] <= config.POLE_ON_LINE_M * 3 and not sg.geom[0] == sg.geom[-1]:
+        i = open_end[1]
+        point = sg.geom[i]
+        if v.lays[spans[0 if i == 0 else -1]].code == "air":
+            if pole is None:
+                pole = create_pole(s, draft, point[1], point[0])
+            else:
+                point = [pole.lon, pole.lat]
+        else:
+            pole = None
+        geom = list(sg.geom)
+        geom[i] = point
+        _check_geometry(geom)
+        muff = create(s, draft, Muff, lat=point[1], lon=point[0], muff_type_id=muff_type_id,
+                      pole_uid=pole.uid if pole else None, mounted_on=mounted_on or date.today())
+        w = writable(s, draft, sg)
+        w.geom = geom
+        if pole and pole.uid not in (w.pole_uids or []):
+            w.pole_uids = [*(w.pole_uids or []), pole.uid]
+        if i == 0:
+            w.a_uid = muff.uid
+        else:
+            w.b_uid = muff.uid
+        return muff
     edge = min(range(len(spans)), key=lambda i: geometry.project(sg.geom[i:i + 2], pt)[0])
     if v.lays[spans[edge]].code == "air" and pole is None:
         raise DraftError("На воздушном пролёте муфта ставится на опору — кликните рядом с опорой")
@@ -512,6 +724,13 @@ def place_muff(s: Session, draft: ChangeSet, lat: float, lon: float, muff_type_i
 
 def _repoint(s: Session, draft: ChangeSet, v: NetView, place: str, old_seg: str, new_seg: str) -> None:
     """В месте place ссылки на old_seg (порты кросса или сварки муфты) переводятся на new_seg."""
+    obj = v.crosses.get(place) or v.muffs.get(place)
+    if obj:
+        field = "internal_lengths" if isinstance(obj, Cross) else "reserves"
+        values = dict(getattr(obj, field) or {})
+        if old_seg in values:
+            values[new_seg] = values.pop(old_seg)
+            setattr(writable(s, draft, obj), field, values)
     if place in v.crosses:
         for p in v.ports_by_cross.get(place, []):
             if p.seg_uid == old_seg:
@@ -536,6 +755,8 @@ def delete_muff(s: Session, draft: ChangeSet, uid: str) -> None:
     s1, s2 = sorted(segs, key=lambda x: x.n)
     if s1.b_uid != uid or s2.a_uid != uid:
         raise DraftError("Неожиданный порядок участков")
+    if v.seg_mark(s1).id != v.seg_mark(s2).id:
+        raise DraftError("Участки имеют разные марки кабеля. Сначала согласуйте марки")
     spans = v.spans(s1) + v.spans(s2)
     w = writable(s, draft, s1)
     w.geom = s1.geom + s2.geom[1:]

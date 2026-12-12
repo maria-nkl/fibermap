@@ -1,14 +1,16 @@
 """JSON API: GeoJSON для карты и QGIS, поиск, справочники, операции редактирования в черновике."""
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import check_csrf, current_draft, current_user, require_editor
+from app.auth import can_edit_draft, check_csrf, current_draft, current_user, require_editor
 from app.db import get_session
-from app.models import ChangeSet, Lock, User
+from app.models import AuditLog, ChangeSet, Cross, Lock, Muff, Node, Port, Splice, User
 from app.services import drafts, geometry, network
 from app.services.drafts import DraftError
 from app.services.view import NetView
@@ -20,10 +22,19 @@ def _draft(request: Request, s: Session, user: User) -> ChangeSet:
     d = current_draft(request, s, user)
     if d is None:
         raise DraftError("Сначала начните или откройте черновик")
+    if not can_edit_draft(user, d):
+        raise HTTPException(403, "Черновик на проверке")
+    if d.status == "review":
+        s.info["review_draft_id"] = d.id
+        s.info["review_author"] = user.id
     return d
 
 
 def _done(s: Session, **extra) -> dict:
+    did = s.info.get("review_draft_id")
+    if did:
+        s.add(AuditLog(user_id=s.info["review_author"], draft_number=s.get(ChangeSet, did).number,
+                       object_uid="draft", text="Администратор внёс правки при проверке черновика"))
     s.commit()
     return {"ok": True, **extra}
 
@@ -43,10 +54,31 @@ def geo(request: Request, all: bool = False, s: Session = Depends(get_session), 
         x = locks.get(uid)
         return numbers.get(x) if x and x != did else None
 
+    touched_places = set()
+    touched_segments = set()
+    touched_buildings = set()
+    if d:
+        prior_ports = drafts.resolve(s, Port)
+        for obj in drafts.changed_rows(s, d):
+            if isinstance(obj, (Cross, Muff)):
+                touched_places.add(obj.uid)
+            elif isinstance(obj, Node):
+                touched_buildings.add(obj.uid)
+            elif isinstance(obj, Port):
+                old = prior_ports.get(obj.uid)
+                touched_segments.add(obj.seg_uid)
+                if old:
+                    touched_segments.add(old.seg_uid)
+            elif isinstance(obj, Splice):
+                touched_segments.update((obj.a_seg, obj.b_seg))
+    touched_places.update(c.uid for c in v.crosses.values() if c.node_uid in touched_buildings)
+    touched_cables = {sg.cable_uid for sg in v.segments.values()
+                      if sg.uid in touched_segments or sg.a_uid in touched_places or sg.b_uid in touched_places}
+    touched_cables.update(key for key, lid in locks.items() if lid == did and key in v.cables)
     feats = []
     for sg in v.segments.values():
         c = v.cables.get(sg.cable_uid)
-        if c is None or (c.status == "decommissioned" and not all):
+        if c is None or (c.status == "decommissioned" and not all and c.draft_id is None):
             continue
         lay = v.lays[sg.lay_id]
         runs = [{"i0": i0, "i1": i1, "lay_id": lid, "lay": v.lays[lid].code, "lay_name": v.lays[lid].name,
@@ -59,9 +91,10 @@ def geo(request: Request, all: bool = False, s: Session = Depends(get_session), 
             "lay": lay.code, "lay_name": lay.name, "color": lay.color, "weight": lay.weight, "dash": lay.dash,
             "runs": runs, "spans": v.spans(sg), "lay_text": v.lay_label(sg, with_len=True),
             "length_m": round(geometry.length_m(sg.geom)), "reserve_m": sg.reserve_m, "status": c.status,
-            "draft": sg.draft_id is not None or c.draft_id is not None, "locked": lock(c.uid), "version": sg.version,
+            "draft": sg.draft_id is not None or c.draft_id is not None or c.uid in touched_cables,
+            "unfinished": [i for i, uid in ((0, sg.a_uid), (-1, sg.b_uid)) if not uid], "locked": lock(c.uid), "version": sg.version,
             "ownership": [f"{o.f_from}–{o.f_to} — {v.orgs[o.org_id].name}" for o in v.own_by_cable.get(c.uid, [])
-                          if o.date_to is None],
+                          if o.active],
         }})
     muff_poles = {m.pole_uid for m in v.muffs.values()}
     for p in v.poles.values():
@@ -75,7 +108,7 @@ def geo(request: Request, all: bool = False, s: Session = Depends(get_session), 
     for m in v.muffs.values():
         feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [m.lon, m.lat]}, "properties": {
             "kind": "muff", "uid": m.uid, "number": m.number, "type": v.muff_types[m.muff_type_id].name,
-            "draft": m.draft_id is not None, "locked": lock(m.uid)}})
+            "draft": m.draft_id is not None or m.uid in touched_places, "locked": lock(m.uid)}})
     for n in v.nodes.values():
         cr = [c for c in v.crosses.values() if c.node_uid == n.uid]
         feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [n.lon, n.lat]}, "properties": {
@@ -85,7 +118,7 @@ def geo(request: Request, all: bool = False, s: Session = Depends(get_session), 
                          "location": ", ".join(x for x in (c.room, c.location) if x)}
                         for c in sorted(cr, key=lambda c: c.number)],
             "draft": n.draft_id is not None or any(c.draft_id for c in cr),
-            "locked": next((lock(c.uid) for c in cr if lock(c.uid)), None)}})
+            "locked": (lock(n.uid) or next((lock(c.uid) for c in cr if lock(c.uid)), None))}})
     return {"type": "FeatureCollection", "features": feats}
 
 
@@ -126,6 +159,8 @@ def refs(s: Session = Depends(get_session), user: User = Depends(current_user)):
     return {
         "marks": [{"id": m.id, "name": m.name, "capacity": m.capacity} for m in alive(v.marks)],
         "orgs": [{"id": o.id, "name": o.name} for o in alive(v.orgs)],
+        "cable_owners": [{"id": o.id, "name": o.name} for o in alive(v.orgs) if o.owns_cables],
+        "pole_owners": [{"id": o.id, "name": o.name} for o in alive(v.orgs) if o.owns_poles],
         "lays": [{"id": x.id, "code": x.code, "name": x.name} for x in alive(v.lays)],
         "muff_types": [{"id": x.id, "name": x.name} for x in alive(v.muff_types)],
         "cross_types": [{"id": x.id, "name": x.name, "capacity": x.capacity} for x in alive(v.cross_types)],
@@ -148,6 +183,7 @@ class PoleIn(PointIn):
 
 class MoveIn(PointIn):
     version: int | None = None
+    confirmed: list[str] | None = None
 
 
 @router.post("/poles")
@@ -160,7 +196,7 @@ def pole_create(body: PoleIn, request: Request, s: Session = Depends(get_session
 @router.patch("/poles/{uid}")
 def pole_move(uid: str, body: MoveIn, request: Request, s: Session = Depends(get_session),
               u: User = Depends(require_editor)):
-    network.move_pole(s, _draft(request, s, u), uid, body.lat, body.lon, body.version)
+    network.move_pole(s, _draft(request, s, u), uid, body.lat, body.lon, body.version, body.confirmed)
     return _done(s)
 
 
@@ -242,6 +278,7 @@ def node_delete(uid: str, request: Request, s: Session = Depends(get_session), u
 
 
 class CrossPatch(BaseModel):
+    connector_id: int | None = None
     room: str | None = None
     location: str | None = None
     cross_type_id: int | None = None
@@ -324,7 +361,8 @@ class CableIn(BaseModel):
 def cable_create(body: CableIn, request: Request, s: Session = Depends(get_session),
                  u: User = Depends(require_editor)):
     c = network.create_cable(s, _draft(request, s, u), body.coords, body.mark_id, body.owner_id, body.lay_id,
-                             body.name, body.year, body.a_uid, body.b_uid, body.pole_type_id, body.pole_owner_id)
+                             body.name, body.year, body.a_uid, body.b_uid, body.pole_type_id, body.pole_owner_id,
+                             allow_unfinished=True)
     return _done(s, uid=c.uid, number=c.number, new_poles=c.new_poles, new_crosses=c.new_crosses,
                  new_entries=c.new_entries)
 
@@ -343,6 +381,8 @@ def segment_span(uid: str, body: SpanIn, request: Request, s: Session = Depends(
 
 
 class SegmentPatch(BaseModel):
+    moved_index: int | None = None
+    confirmed: list[str] | None = None
     coords: list[list[float]] | None = None
     lay_id: int | None = None
     mark_id: int | None = None
@@ -358,8 +398,8 @@ def segment_patch(uid: str, body: SegmentPatch, request: Request, s: Session = D
                   u: User = Depends(require_editor)):
     d = _draft(request, s, u)
     if body.coords is not None:
-        network.update_segment_geom(s, d, uid, body.coords, body.version)
-    fields = body.model_dump(exclude_unset=True, exclude={"coords", "version"})
+        network.update_segment_geom(s, d, uid, body.coords, body.version, body.moved_index, body.confirmed)
+    fields = body.model_dump(exclude_unset=True, exclude={"coords", "version", "moved_index", "confirmed"})
     if fields:
         network.update_segment(s, d, uid, **fields)
     return _done(s)
@@ -386,7 +426,45 @@ def cable_ownership(uid: str, body: OwnershipIn, request: Request, s: Session = 
     return _done(s)
 
 
+class OwnershipPatch(OwnershipIn):
+    date_from: date | None = None
+    date_to: date | None = None
+
+
+@router.patch("/ownership/{uid}")
+def ownership_patch(uid: str, body: OwnershipPatch, request: Request, s: Session = Depends(get_session),
+                    u: User = Depends(require_editor)):
+    network.update_ownership(s, _draft(request, s, u), uid, **body.model_dump())
+    return _done(s)
+
+
+class EntryLengthIn(BaseModel):
+    meters: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+@router.put("/places/{uid}/entries/{seg_uid}")
+def entry_length(uid: str, seg_uid: str, body: EntryLengthIn, request: Request,
+                 s: Session = Depends(get_session), u: User = Depends(require_editor)):
+    network.set_entry_length(s, _draft(request, s, u), uid, seg_uid, body.meters)
+    return _done(s)
+
+
 # --------------------------------------------------------------------------- муфты и сварки
+class MuffPatch(BaseModel):
+    number: str | None = Field(default=None, max_length=12)
+    muff_type_id: int | None = None
+    version: int | None = None
+
+
+@router.patch("/muffs/{uid}")
+def muff_patch(uid: str, body: MuffPatch, request: Request, s: Session = Depends(get_session),
+               u: User = Depends(require_editor)):
+    network.update_muff(s, _draft(request, s, u), uid, body.version,
+                        **body.model_dump(exclude_unset=True, exclude={"version"}))
+    return _done(s)
+
+
+
 class MuffIn(PointIn):
     muff_type_id: int
 

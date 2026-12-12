@@ -30,6 +30,8 @@ class SoftDeleteMixin:
 # --------------------------------------------------------------------------- справочники
 class Organization(SoftDeleteMixin, Base):
     __tablename__ = "organization"
+    owns_cables: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    owns_poles: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     short_name: Mapped[str | None] = mapped_column(String(60))
@@ -271,6 +273,7 @@ class Cross(VersionedMixin, Base):
     node_uid: Mapped[str] = mapped_column(String(32), index=True)
     cross_type_id: Mapped[int] = mapped_column(ForeignKey("cross_type.id"))
     connector_id: Mapped[int | None] = mapped_column(ForeignKey("connector_type.id"))
+    internal_lengths: Mapped[dict | None] = mapped_column(JSON)  # {seg_uid: метры внутри здания}
     room: Mapped[str | None] = mapped_column(String(120))  # помещение в здании: «Аппаратная», «Подвал»
     location: Mapped[str | None] = mapped_column(String(300))  # место в помещении: стойка, юнит, шкаф
 
@@ -343,7 +346,7 @@ class Splice(VersionedMixin, Base):
 
 
 class Ownership(VersionedMixin, Base):
-    """Владение диапазоном волокон кабеля. Активна запись без date_to."""
+    """Аренда диапазона волокон. Дата окончания — первый день после аренды."""
     __tablename__ = "ownership"
     cable_uid: Mapped[str] = mapped_column(String(32), index=True)
     f_from: Mapped[int] = mapped_column(Integer)
@@ -352,6 +355,12 @@ class Ownership(VersionedMixin, Base):
     date_from: Mapped[date | None] = mapped_column(Date)
     date_to: Mapped[date | None] = mapped_column(Date)
     basis: Mapped[str | None] = mapped_column(String(200))
+
+
+    @property
+    def active(self) -> bool:
+        today = date.today()
+        return (self.date_from is None or self.date_from <= today) and (self.date_to is None or today < self.date_to)
 
 
 VERSIONED_MODELS: list[type] = [Pole, Node, Cross, Port, Muff, Cable, Segment, Splice, Ownership]

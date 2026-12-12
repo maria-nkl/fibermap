@@ -12,8 +12,9 @@
 {% endblock %}
 {% block content %}
 <div class="stage" id="stage">
-  <div id="map" data-edit="{{ '1' if draft and draft.status == 'draft' else '0' }}" data-draft="{{ draft.number if draft else '' }}"></div>
+  <div id="map" data-edit="{{ '1' if editable else '0' }}" data-draft="{{ draft.number if draft else '' }}"></div>
   <div class="legend" id="legend"></div>
+  {% if draft %}<div class="review-dock" id="reviewDock">{% include "_draft_panel.html" %}</div>{% endif %}
   <aside class="drawer" id="drawer" aria-label="Карточка объекта"></aside>
 </div>
 <dialog id="dlg" class="dlg"><form method="dialog" id="dlgForm"></form></dialog>

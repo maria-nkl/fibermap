@@ -1,4 +1,4 @@
-{% from "_card.html" import head, journal_list, info %}
+{% from "_card.html" import head, journal_list, info, entry_lengths, scheme_controls %}
 {% set base = '/cards/muff/' ~ m.uid %}
 {% set entries = v.muff_entries(m) %}
 {% set entries_note = ' (тип рассчитан на ' ~ mt.entries ~ ', вводы добавлены)' if entries > mt.entries else '' %}
@@ -12,21 +12,29 @@
     <div class="stat"><b>{{ stats.lines }}</b><span>линии</span></div>
   </div>
   {{ info(editable, draft, 'muff') }}
+  {{ scheme_controls() }}
   <div class="scheme {{ 'edit' if editable }}" data-kind="muff" data-place="{{ m.uid }}" data-reload="{{ base }}?tab=scheme">{{ svg|safe }}</div>
   {% if editable %}
   <p class="row-actions"><button class="btn" data-api="DELETE /api/muffs/{{ m.uid }}" data-confirm="Удалить муфту {{ m.number }}? Участки линии объединятся." data-after="close">Удалить муфту</button></p>
   {% endif %}
 {% elif tab == 'props' %}
   <div class="props">
-    <div>Номер</div><div>{{ m.number }}</div>
-    <div>Тип муфты</div><div>{{ mt.name }} ({{ mt.purpose }}), до {{ mt.max_splices }} сварок</div>
+    <div>Обозначение</div><div>{% if editable %}<input aria-label="Обозначение муфты" maxlength="12"
+      value="{{ m.number }}" data-api-change="PATCH /api/muffs/{{ m.uid }}" data-field="number" data-version="{{ m.version }}">
+      {% else %}{{ m.number }}{% endif %}</div>
+    <div>Тип муфты</div><div>{% if editable %}
+      <select aria-label="Тип муфты" data-api-change="PATCH /api/muffs/{{ m.uid }}" data-field="muff_type_id" data-version="{{ m.version }}">
+      {% for x in v.muff_types.values() if not x.is_deleted or x.id == mt.id %}
+        <option value="{{ x.id }}" {{ 'selected' if x.id == mt.id }}>{{ x.name }} · до {{ x.max_splices }} сварок</option>
+      {% endfor %}</select>
+      {% else %}{{ mt.name }} ({{ mt.purpose }}), до {{ mt.max_splices }} сварок{% endif %}</div>
     <div>Опора</div><div>{% if pole %}{{ pole.number }}{% if pole.pole_type_id in v.pole_types %} · {{ v.pole_types[pole.pole_type_id].name }}{% endif %}{% else %}— (грунт/стена){% endif %}</div>
     <div>Координаты</div><div>{{ '%.6f'|format(m.lat) }}, {{ '%.6f'|format(m.lon) }}</div>
     <div>Дата монтажа</div><div>{{ m.mounted_on.strftime('%d.%m.%Y') if m.mounted_on else '—' }}</div>
-    <div>Вводы</div><div>{% for sg in segs %}{{ v.seg_name(sg.uid) }} — запас {{ (m.reserves or {}).get(sg.uid, 0) }} м{% if not loop.last %}; {% endif %}{% endfor %}</div>
     <div>Блокировка</div><div>{{ lock.number ~ ' (' ~ lock.author.full_name ~ ')' if lock else 'нет' }}</div>
     <div>Опору удалить</div><div>нельзя, пока на ней стоит муфта</div>
   </div>
+  {{ entry_lengths(v, m, segs, m.reserves or {}, editable, "Запас кабеля по вводам") }}
 {% else %}
   {{ journal_list(journal) }}
 {% endif %}

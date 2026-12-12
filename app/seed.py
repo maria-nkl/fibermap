@@ -42,7 +42,7 @@ def seed_refs(s: Session) -> dict:
     s.flush()
     marks = {
         "16": CableMark(name="ОКА-М4П-16 (2×8)", manufacturer="—", fiber_type_id=g652.id, modules=2, per_module=8,
-                        module_scheme_id=cs.id, fiber_scheme_id=cs.id, allowed_lay=["air"], diameter_mm=8.5,
+                        module_scheme_id=cs.id, fiber_scheme_id=cs.id, allowed_lay=["air", "wall"], diameter_mm=8.5,
                         tensile_kn=4.0),
         "8": CableMark(name="ОКБ-М-8 (1×8)", manufacturer="—", fiber_type_id=g652.id, modules=1, per_module=8,
                        module_scheme_id=cs.id, fiber_scheme_id=cs.id, allowed_lay=["ground", "wall"],
@@ -73,7 +73,7 @@ def seed_refs(s: Session) -> dict:
     s.add_all(lays.values())
     orgs = {"sr": Organization(name="ООО «Связь-Регион»", short_name="Связь-Регион"),
             "gt": Organization(name="АО «Город-Телеком»", short_name="Город-Телеком"),
-            "gs": Organization(name="МУП «Горсвет»", short_name="Горсвет")}
+            "gs": Organization(name="МУП «Горсвет»", short_name="Горсвет", owns_cables=False, owns_poles=True)}
     s.add_all(orgs.values())
     s.flush()
     return {"marks": marks, "conn": conn, "crosses": crosses, "muffs": muffs, "lays": lays, "orgs": orgs}

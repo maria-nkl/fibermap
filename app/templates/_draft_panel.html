@@ -1,0 +1,41 @@
+{% if draft %}
+<details class="review-panel" {% if draft.status == 'review' or show_errors %}open{% endif %}>
+  <summary>{{ draft.number }} · {{ draft.status_label }}{% if problems %} · есть ошибки{% endif %}</summary>
+  <div class="review-body">
+    <p>{{ draft.author.full_name }}{% if draft.title %} · {{ draft.title }}{% endif %}</p>
+    {% if problems %}
+    <section class="draft-problems"><strong>Ошибки перед отправкой или приёмкой</strong>
+      <ul>{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+    </section>
+    {% endif %}
+    {% if draft.comment %}<p class="note">{{ draft.comment }}</p>{% endif %}
+    {% include "_draft_groups.html" %}
+    {% if draft.status == 'draft' %}
+    <form method="post" action="/drafts/{{ draft.id }}/submit"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn pri">Отправить на проверку</button></form>
+    {% endif %}
+    {% if user.is_admin %}
+    <form method="post" action="/drafts/{{ draft.id }}/comment" class="review-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Комментарий <textarea name="comment" rows="2" placeholder="Напишите комментарий или причину снятия блокировки"></textarea></label>
+      <div class="actions">
+        {% if draft.status == 'review' %}
+        <button class="btn pri" formaction="/drafts/{{ draft.id }}/accept">Принять</button>
+        <button class="btn" formaction="/drafts/{{ draft.id }}/return">На доработку</button>
+        {% endif %}
+        <button class="btn">Оставить комментарий</button>
+        <button class="btn" formaction="/drafts/{{ draft.id }}/cancel" onclick="return this.form.comment.value.trim() ? confirm('Отменить черновик и снять его блокировки?') : (this.form.comment.focus(), false)">Снять блокировки и отменить</button>
+      </div>
+    </form>
+    {% endif %}
+    <a href="/drafts/{{ draft.id }}">Подробности черновика</a>
+  </div>
+</details>
+{% if show_errors %}
+<dialog class="dlg" id="draftErrors">
+  <h3>Устраните ошибки черновика</h3>
+  <ul>{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+  <p>Привяжите свободный конец в режиме «Редактировать слой» или поставьте муфту в конечной точке, если она есть на трассе.</p>
+  <form method="dialog"><button class="btn pri">Продолжить редактирование</button></form>
+</dialog>
+{% endif %}
+{% endif %}

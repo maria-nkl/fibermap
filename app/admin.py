@@ -11,10 +11,11 @@ from sqladmin import Admin, ModelView
 from sqladmin.authentication import AuthenticationBackend
 from sqlalchemy import select
 from starlette.requests import Request
-from wtforms import PasswordField, SelectField
+from wtforms import FloatField, PasswordField, SelectField
+from wtforms.validators import InputRequired, NumberRange
 
 from app.auth import hash_password, verify_password
-from app.config import SECRET_KEY
+from app.config import BASE_DIR, SECRET_KEY
 from app.db import SessionLocal, engine
 from app.models import (
     ROLES, AuditLog, CableMark, ChangeSet, ColorScheme, ConnectorType, CrossType, FiberType, LayType, MuffType,
@@ -63,11 +64,30 @@ class SoftView(ModelView):
 
 class OrganizationAdmin(SoftView, model=Organization):
     name, name_plural, icon = "Организация", "Организации", "fa-solid fa-building"
-    column_list = [Organization.id, Organization.name, Organization.short_name, Organization.inn]
+    column_list = [Organization.id, Organization.name, Organization.short_name, Organization.inn,
+                   Organization.owns_cables, Organization.owns_poles]
     column_searchable_list = [Organization.name]
     form_excluded_columns = [Organization.is_deleted]
     column_labels = {"name": "Наименование", "short_name": "Краткое", "inn": "ИНН", "contacts": "Контакты",
-                     "note": "Примечание"}
+                     "note": "Примечание", "owns_cables": "Собственник кабеля", "owns_poles": "Собственник опор"}
+
+
+class CableOrganizationAdmin(OrganizationAdmin):
+    identity = "cable-owners"
+    name_plural = "Собственники кабелей"
+    can_create = can_edit = can_delete = False
+
+    def list_query(self, request: Request):
+        return super().list_query(request).where(Organization.owns_cables.is_(True))
+
+
+class PoleOrganizationAdmin(OrganizationAdmin):
+    identity = "pole-owners"
+    name_plural = "Собственники опор"
+    can_create = can_edit = can_delete = False
+
+    def list_query(self, request: Request):
+        return super().list_query(request).where(Organization.owns_poles.is_(True))
 
 
 class ColorSchemeAdmin(SoftView, model=ColorScheme):
@@ -128,6 +148,10 @@ class LayTypeAdmin(SoftView, model=LayType):
     name, name_plural, icon = "Тип прокладки", "Типы прокладки", "fa-solid fa-route"
     column_list = [LayType.id, LayType.code, LayType.name, LayType.color, LayType.dash]
     form_excluded_columns = [LayType.is_deleted]
+    form_overrides = {"weight": FloatField}
+    form_widget_args = {"weight": {"step": "any", "min": "0.1"}, "color": {"type": "color"}}
+    form_args = {"code": {"description": "Уникальный код. Воздушная прокладка использует код air."},
+                 "weight": {"default": 3.0, "validators": [InputRequired(), NumberRange(min=0.1)]}, "color": {"default": "#1f2328"}}
     column_labels = {"code": "Код", "name": "Наименование", "color": "Цвет", "weight": "Толщина",
                      "dash": "Штрих (например 7 5)"}
 
@@ -176,8 +200,9 @@ class AuditLogAdmin(ModelView, model=AuditLog):
 
 def setup_admin(app: FastAPI) -> Admin:
     admin = Admin(app, engine=engine, title="Учёт ВОЛС · администрирование",
+                  templates_dir=str(BASE_DIR / "app" / "templates"),
                   authentication_backend=SessionAuth(secret_key=SECRET_KEY))
-    for v in (OrganizationAdmin, ColorSchemeAdmin, FiberTypeAdmin, CableMarkAdmin, ConnectorTypeAdmin, MuffTypeAdmin,
+    for v in (OrganizationAdmin, CableOrganizationAdmin, PoleOrganizationAdmin, ColorSchemeAdmin, FiberTypeAdmin, CableMarkAdmin, ConnectorTypeAdmin, MuffTypeAdmin,
               CrossTypeAdmin, PoleTypeAdmin, LayTypeAdmin, UserAdmin, ChangeSetAdmin, AuditLogAdmin):
         admin.add_view(v)
     return admin

@@ -51,10 +51,19 @@ def current_draft(request: Request, s: Session, user: User) -> ChangeSet | None:
     if not did or not user.can_edit:
         return None
     d = s.get(ChangeSet, did)
-    if d is None or d.status not in ("draft", "review"):
+    if d is None or d.status not in ("draft", "review") or not can_view_draft(user, d):
         request.session.pop("draft_id", None)
         return None
     return d
+
+
+def can_view_draft(user: User, draft: ChangeSet) -> bool:
+    return user.is_admin or (user.can_edit and draft.author_id == user.id)
+
+
+def can_edit_draft(user: User, draft: ChangeSet | None) -> bool:
+    return bool(draft and can_view_draft(user, draft) and
+                (draft.status == "draft" or (user.is_admin and draft.status == "review")))
 
 
 def require_editor(user: User = Depends(current_user)) -> User:

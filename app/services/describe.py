@@ -16,6 +16,8 @@ FIELD = {
     "pole_uid": "опора", "muff_type_id": "тип муфты", "cross_type_id": "тип кросса", "date_to": "дата окончания",
     "reserve_m": "запас, м", "fact_len_m": "фактическая длина, м", "note": "примечание", "marking": "маркировка",
     "pole_type_id": "тип опоры", "kind": "вид", "access": "доступ", "reserves": "запасы", "year": "год",
+    "number": "обозначение", "room": "помещение", "internal_lengths": "длина внутри здания",
+    "f_from": "первое волокно", "f_to": "последнее волокно", "date_from": "дата начала",
     "project_no": "проектный номер", "basis": "основание", "org_id": "организация",
 }
 _SKIP = {"id", "uid", "draft_id", "version"}
@@ -46,6 +48,9 @@ def _val(v: NetView, key: str, val) -> str:
         return v.orgs[val].name if val in v.orgs else str(val)
     if key in ("mark_id",):
         return v.marks[val].name if val in v.marks else str(val)
+    refs = {"muff_type_id": v.muff_types, "cross_type_id": v.cross_types, "connector_id": v.connectors}
+    if key in refs and val in refs[key]:
+        return refs[key][val].name if key != "connector_id" else refs[key][val].label
     if key == "lay_id":
         return v.lays[val].name if val in v.lays else str(val)
     if key == "seg_uid":
@@ -84,12 +89,43 @@ def diff_entries(s: Session, draft: ChangeSet) -> list[tuple[str, str]]:
                 if a != b:
                     if c.key == "span_lays":
                         changes.append("прокладка по пролётам: " + dv.lay_label(d, with_len=True))
-                    elif c.key in ("geom", "reserves"):
-                        changes.append(FIELD.get(c.key, c.key) + " изменена")
+                    elif c.key == "geom":
+                        changes.append(f"трасса: {len(a)} → {len(b)} точек, "
+                                       f"{round(pv.seg_length(prod))} → {round(dv.seg_length(d))} м")
+                    elif c.key in ("reserves", "internal_lengths"):
+                        for uid in sorted(set(a or {}) | set(b or {})):
+                            old, new = (a or {}).get(uid), (b or {}).get(uid)
+                            if old != new:
+                                changes.append(f"{FIELD[c.key]}, {dv.seg_name(uid)}: "
+                                               f"{_val(pv, c.key, old)} → {_val(dv, c.key, new)} м")
                     elif c.key == "pole_uids":
                         changes.append("опоры: " + ", ".join(dv.poles[u].number for u in b if u in dv.poles))
                     else:
                         changes.append(f"{FIELD.get(c.key, c.key)}: {_val(pv, c.key, a)} → {_val(dv, c.key, b)}")
             if changes:
-                out.append((root, f"Изменено: {label(dv, d)} — " + "; ".join(changes)))
+                out.append((root, f"Изменено: {label(dv, d)} — " + " · ".join(changes)))
     return out
+
+
+def review_groups(s: Session, draft: ChangeSet) -> list[dict]:
+    v, previous = NetView(s, draft.id), NetView(s)
+    groups = {}
+    kinds = ("cable", "node", "cross", "muff", "pole")
+    for uid, entry in diff_entries(s, draft):
+        group = groups.get(uid)
+        if group is None:
+            for kind in kinds:
+                key = kind + ("es" if kind == "cross" else "s")
+                obj = getattr(v, key).get(uid) or getattr(previous, key).get(uid)
+                if obj:
+                    name = label(v, obj)
+                    if kind == "cable":
+                        snapshot = v if uid in v.cables else previous
+                        name += f" · {snapshot.cable_label(uid)}"
+                    group = {"uid": uid, "name": name, "kind": kind, "entries": []}
+                    break
+            else:
+                group = {"uid": uid, "name": "Связанные изменения", "kind": "", "entries": []}
+            groups[uid] = group
+        group["entries"].append(entry)
+    return sorted(groups.values(), key=lambda group: (group["kind"] != "cable", group["name"]))

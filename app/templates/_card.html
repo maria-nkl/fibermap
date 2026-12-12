@@ -34,6 +34,12 @@
 </div>
 {% endmacro %}
 
+{% macro scheme_controls() %}
+<div class="scheme-controls">
+  <button class="btn sm" type="button" data-scheme-zoom aria-pressed="false">Увеличить схему</button>
+</div>
+{% endmacro %}
+
 {% macro journal_list(journal) %}
 {% if journal %}
 <ul class="journal">
@@ -51,7 +57,25 @@
   {% if editable %}
     <div class="grow"><b>Режим правки ({{ draft.number }}).</b> Протяните от свободного конца (пустой кружок) к другому свободному {{ 'концу' if kind == 'muff' else 'порту' }}. Клик по линии соединения — выбрать, Delete — удалить.</div>
   {% else %}
-    <div class="grow">Наведите на волокно — покажем конечные точки на обоих концах. Клик по соединению — подробности.{% if not draft %} Чтобы менять разварку, начните черновик.{% elif draft.status == 'review' %} Черновик на проверке — правка закрыта.{% endif %}</div>
+    <div class="grow">Конечные точки указаны рядом с волокнами. Клик по адресу или муфте открывает объект на карте.{% if not draft %} Чтобы менять разварку, начните черновик.{% elif draft.status == 'review' %} Черновик на проверке — правка закрыта.{% endif %}</div>
   {% endif %}
 </div>
+{% endmacro %}
+
+
+{% macro entry_lengths(v, obj, segs, values, editable, title) %}
+<div class="h3">{{ title }}</div>
+<div class="tw"><table class="tbl">
+  <thead><tr><th>Кабель</th><th>Участок</th><th>Метры</th></tr></thead>
+  <tbody>{% for sg in segs %}
+  <tr><td>{{ v.cable_label(sg.cable_uid) }}</td><td>{{ v.seg_name(sg.uid) }}</td><td>
+    {% if editable %}
+    <form class="inline-form" data-api-form="PUT /api/places/{{ obj.uid }}/entries/{{ sg.uid }}">
+      <input type="number" name="meters" min="0" step="any" value="{{ values.get(sg.uid, '') }}" aria-label="{{ title }}, м">
+      <button class="btn sm">Сохранить</button>
+    </form>
+    {% else %}{{ values.get(sg.uid, '—') }}{% endif %}
+  </td></tr>
+  {% else %}<tr><td colspan="3">Кабели не заведены</td></tr>{% endfor %}</tbody>
+</table></div>
 {% endmacro %}

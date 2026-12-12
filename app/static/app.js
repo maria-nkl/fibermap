@@ -16,7 +16,7 @@ window.FM = (() => {
       const d = data.detail;
       const msg = typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.msg).join('; ') : `Ошибка ${r.status}`;
       if (!silent) toast(msg);
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), {affected: data.affected});
     }
     return data;
   }
@@ -36,8 +36,8 @@ window.FM = (() => {
   function dialog(title, fields) {
     const dlg = $('#dlg'), form = $('#dlgForm');
     form.innerHTML = `<h3>${esc(title)}</h3>` + fields.map(f => `<div class="fld" data-fld="${f.name}"><label for="f_${f.name}">${esc(f.label)}</label>` + (f.type === 'select'
-      ? `<select id="f_${f.name}" name="${f.name}">${f.options.map(o => `<option value="${o.id}" ${o.id == f.value ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`
-      : `<input id="f_${f.name}" name="${f.name}" type="${f.type || 'text'}" value="${esc(f.value ?? '')}" ${f.required ? 'required' : ''}>`) + '</div>').join('') +
+      ? `<select id="f_${f.name}" name="${f.name}">${f.options.map(o => `<option value="${esc(o.id)}" ${o.id == f.value ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`
+      : `<input id="f_${f.name}" name="${f.name}" type="${f.type || 'text'}" ${f.type === 'number' ? 'step="any"' : ''} value="${esc(f.value ?? '')}" ${f.required ? 'required' : ''}>`) + '</div>').join('') +
       `<div class="acts"><button class="btn" value="cancel" formnovalidate>Отмена</button><button class="btn pri" value="ok">Сохранить</button></div>`;
     const visible = f => !f.showIf || f.showIf.values.map(String).includes(String(form.elements[f.showIf.field].value));
     const sync = () => fields.forEach(f => { form.querySelector(`[data-fld="${f.name}"]`).hidden = !visible(f); });
@@ -89,7 +89,7 @@ window.FM = (() => {
     const i = e.target.closest('[data-api-change]');
     if (!i) return;
     const [m, u] = i.dataset.apiChange.split(' ');
-    try { await api(m, u, {[i.dataset.field]: i.value, version: Number(i.dataset.version) || null}); toast('Сохранено в черновике'); changed(); } catch (err) { reloadCard(); }
+    try { await api(m, u, {[i.dataset.field]: i.value === '' && i.dataset.field.endsWith('_id') ? null : i.value, version: Number(i.dataset.version) || null}); toast('Сохранено в черновике'); changed(); } catch (err) { reloadCard(); }
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#dlg')?.open) closeCard(); });
 

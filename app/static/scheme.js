@@ -60,6 +60,15 @@
   }
 
   document.addEventListener('click', e => {
+    const zoom = e.target.closest('[data-scheme-zoom]');
+    if (zoom) {
+      const scheme = zoom.closest('.scheme-controls').nextElementSibling;
+      const enlarged = scheme.classList.toggle('is-enlarged');
+      zoom.setAttribute('aria-pressed', String(enlarged));
+      zoom.textContent = enlarged ? 'Вписать схему' : 'Увеличить схему';
+      if (!enlarged) scheme.scrollLeft = 0;
+      return;
+    }
     if (e.target.closest('[data-del]')) { deleteSelected(); return; }
     if (e.target.closest('[data-unsel]')) { selected = null; FM.reloadCard(); return; }
     const conn = e.target.closest('.scheme .conn');
@@ -82,6 +91,15 @@
       try { await api('POST', `/api/crosses/${grid.dataset.cross}/ports`, {n}); toast(`Порт ${n} добавлен`); changed(); } catch (err) { /* показано */ }
       return;
     }
+    const settings = $('#portSettings');
+    if (settings) {
+      settings.hidden = false;
+      const edit = $('#portConnector');
+      edit.dataset.portConnector = String(n);
+      edit.dataset.crossUid = grid.dataset.cross;
+      edit.dataset.connectorId = btn.dataset.connector || '';
+      edit.textContent = `Сменить разъём порта ${n}`;
+    }
     const sch = document.querySelector(`.scheme[data-place="${grid.dataset.cross}"]`);
     const row = sch?.querySelector(`.row[data-key="P:${n}"]`);
     grid.querySelectorAll('.port.focus').forEach(p => p.classList.remove('focus'));
@@ -95,6 +113,37 @@
     }
   }
 
+  document.addEventListener('click', async e => {
+    const port = e.target.closest('[data-port-connector]');
+    const lease = e.target.closest('[data-edit-lease]');
+    if (!port && !lease) return;
+    try {
+      const refs = await api('GET', '/api/refs');
+      if (port) {
+        const values = await FM.dialog(`Разъём порта ${port.dataset.portConnector}`, [
+          {name: 'connector_id', label: 'Разъём порта', type: 'select', value: port.dataset.connectorId,
+            options: [{id: '', name: 'Как у кросса'}, ...refs.connectors]},
+        ]);
+        if (!values) return;
+        await api('PUT', `/api/crosses/${port.dataset.crossUid}/ports/${port.dataset.portConnector}/connector`, values);
+      } else {
+        const o = JSON.parse(lease.dataset.lease);
+        const values = await FM.dialog('Изменить аренду волокон', [
+          {name: 'f_from', label: 'Первое волокно', type: 'number', value: o.f_from, required: true},
+          {name: 'f_to', label: 'Последнее волокно', type: 'number', value: o.f_to, required: true},
+          {name: 'org_id', label: 'Арендатор', type: 'select', value: o.org_id, options: refs.orgs},
+          {name: 'basis', label: 'Договор', value: o.basis},
+          {name: 'date_from', label: 'Дата начала', type: 'date', value: o.date_from},
+          {name: 'date_to', label: 'Дата окончания (день возврата)', type: 'date', value: o.date_to},
+        ]);
+        if (!values) return;
+        await api('PATCH', `/api/ownership/${lease.dataset.editLease}`, values);
+      }
+      toast('Сохранено в черновике');
+      changed();
+    } catch { /* Ошибка показана. */ }
+  });
+
   // перетаскивание от свободного конца к свободному концу
   document.addEventListener('pointerdown', e => {
     const end = e.target.closest('.scheme.edit .end.free');
@@ -103,7 +152,7 @@
     const sch = schemeOf(end), svg = sch.querySelector('svg'), tmp = svg.querySelector('.tmp');
     const vb = svg.viewBox.baseVal, from = end.dataset.end;
     const ax = Number(end.getAttribute('cx')), ay = Number(end.getAttribute('cy'));
-    const local = ev => { const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) * vb.width / r.width, (ev.clientY - r.top) * vb.height / r.height]; };
+    const local = ev => { const r = svg.getBoundingClientRect(); return [vb.x + (ev.clientX - r.left) * vb.width / r.width, vb.y + (ev.clientY - r.top) * vb.height / r.height]; };
     $('#tip').hidden = true;
     const mv = ev => { const [x, y] = local(ev); tmp.setAttribute('d', `M${ax} ${ay}L${x} ${y}`); };
     const up = async ev => {

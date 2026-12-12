@@ -3,6 +3,7 @@
   const {api, toast, esc, openCard, dialog, $} = FM;
   const el = $('#map');
   const EDIT = el.dataset.edit === '1';
+  const DRAFT = Boolean(el.dataset.draft);
 
   const map = L.map(el, {zoomControl: false, preferCanvas: false}).setView([56.0, 37.2], 15);
   L.control.zoom({position: 'bottomright'}).addTo(map);
@@ -23,7 +24,12 @@
   let baseName = 'Схема';
   try { baseName = localStorage.getItem('fm.base') || baseName; } catch (e) { /* нет хранилища */ }
   (bases[baseName] || bases['Схема']).addTo(map);
-  map.on('baselayerchange', e => { try { localStorage.setItem('fm.base', e.name); } catch (err) { /* */ } });
+  map.on('baselayerchange', e => {
+    baseName = e.name;
+    try { localStorage.setItem('fm.base', e.name); } catch (err) { /* */ }
+    styleLines();
+    legend(lays);
+  });
 
   map.createPane('lines').style.zIndex = 410;
   // ниже markerPane (600): служебный маркер Geoman при рисовании должен быть поверх объектов сети
@@ -34,12 +40,48 @@
   Object.values(layers).forEach(g => g.addTo(map));
   L.control.layers(bases, {'Линии': layers.lines, 'Опоры': layers.poles, 'Муфты': layers.muffs, 'Узлы и кроссы': layers.nodes},
     {position: 'topright'}).addTo(map);
+  map.on('overlayadd', styleLines);
 
   const syncZoomClass = () => el.classList.toggle('lo', map.getZoom() < 16);
   map.on('zoomend', syncZoomClass); syncZoomClass();
 
   // ---------- загрузка сети
-  let refs = null, first = true;
+  let refs = null, first = true, selectedCable = null;
+  let lays = new Map(), drawingData = [], savingGeometry = false;
+  const bright = {air: '#24efff', ground: '#ffc642', wall: '#ff72dc'};
+  const satellite = () => baseName !== 'Схема';
+  const displayColor = p => satellite() && p.lay !== 'unfinished' ? bright[p.lay] || '#b7ff5f' : p.color;
+
+  function styleLines() {
+    layers.lines.eachLayer(layer => {
+      const shown = !selectedCable || layer.cableUid === selectedCable;
+      const visible = shown ? (DRAFT && !layer.isDraft && !layer.hovering && !selectedCable ? .24 : 1) : 0;
+      const editing = EDIT && map.pm.globalEditModeEnabled();
+      layer.getElement()?.classList.toggle('fm-hidden-line', !shown);
+      if (layer.run) layer.setStyle({color: displayColor(layer.run), opacity: visible,
+        weight: Math.max(satellite() ? 4 : 2, layer.run.weight) + (layer.hovering ? 3 : 0)});
+      else if (layer.fm) layer.setStyle({opacity: visible * (editing ? .42 : layer.hovering ? .65 : 0),
+        color: editing ? '#0071b8' : satellite() ? '#fff' : '#1557b0', weight: editing ? 4 : 12});
+      else layer.setStyle({opacity: visible * (layer.baseline ? (satellite() ? .85 : 0) : .6)});
+      if (editing && layer.fm && !shown && layer.pm.enabled()) layer.pm.disable();
+    });
+  }
+
+  function hoverCable(uid, on) {
+    layers.lines.eachLayer(layer => { if (layer.cableUid === uid) layer.hovering = on; });
+    styleLines();
+  }
+
+  function refreshReview() {
+    const dock = $('#reviewDock');
+    if (!dock) return;
+    const wasOpen = dock.querySelector('details')?.open;
+    const comment = dock.querySelector('textarea')?.value;
+    htmx.ajax('GET', '/draft-panel', {target: dock, swap: 'innerHTML'}).then(() => {
+      if (wasOpen && dock.querySelector('details')) dock.querySelector('details').open = true;
+      if (comment && dock.querySelector('textarea')) dock.querySelector('textarea').value = comment;
+    });
+  }
   const ll = c => [c[1], c[0]];
   const label = (layer, text) => layer.bindTooltip(esc(text), {permanent: true, direction: 'right', offset: [8, 0], className: 'fm-label'});
   const flag = p => p.draft ? ' fm-draft' : p.locked ? ' fm-locked' : '';
@@ -95,23 +137,37 @@
     const fc = await api('GET', '/api/geo');
     map.closePopup();
     Object.values(layers).forEach(g => g.clearLayers());
-    const lays = new Map();
+    drawingData = fc.features;
+    lays = new Map();
     for (const f of fc.features) {
       const p = f.properties, g = f.geometry;
       if (p.kind === 'segment') {
         const coords = g.coordinates.map(ll);
-        if (p.draft || p.locked) L.polyline(coords, {pane: 'lines', color: p.draft ? '#c8371e' : '#8a5a00', weight: p.weight + 8, opacity: .25, interactive: false, pmIgnore: true}).addTo(layers.lines);
-        // каждый отрезок одного типа прокладки — своим стилем
+        function paint(layer, extra = {}) {
+          Object.assign(layer, {cableUid: p.cable_uid, isDraft: p.draft}, extra);
+          layer.addTo(layers.lines);
+        }
+        const stroke = {pane: 'lines', interactive: false, pmIgnore: true, snapIgnore: true};
+        if (p.draft || p.locked) paint(L.polyline(coords, {...stroke, color: p.draft ? '#ec4328' : '#8a5a00',
+          weight: Math.max(p.weight, 4) + 10, dashArray: '5 5'}));
         for (const r of p.runs) {
           lays.set(r.lay, r);
-          L.polyline(coords.slice(r.i0, r.i1 + 1), {pane: 'lines', color: r.color, weight: r.weight, dashArray: r.dash || null, lineCap: 'round', interactive: false, pmIgnore: true}).addTo(layers.lines);
+          const points = coords.slice(r.i0, r.i1 + 1);
+          paint(L.polyline(points, {...stroke, color: '#151923', weight: Math.max(4, r.weight) + 3}), {baseline: true});
+          paint(L.polyline(points, {...stroke, color: displayColor(r), weight: r.weight,
+            dashArray: r.dash || null}), {run: r});
+        }
+        for (const i of p.unfinished || []) {
+          paint(L.circleMarker(coords.at(i), {...stroke, radius: 7, color: '#e92e19', weight: 3,
+            fillOpacity: 0}), {run: {color: '#e92e19', weight: 3, lay: 'unfinished'}});
         }
         // прозрачная линия поверх: клики, подсветка, правка геометрии
         const line = L.polyline(coords, {pane: 'lines', color: '#c8371e', weight: 14, opacity: 0, lineCap: 'round'});
         line.fm = p;
         line.on('click', e => { if (!busy()) openLinePopup(line, p, e.latlng); });
-        line.on('mouseover', () => { if (!busy()) line.setStyle({opacity: .18}); }).on('mouseout', () => { if (!busy()) line.setStyle({opacity: 0}); });
-        line.addTo(layers.lines);
+        line.on('mouseover', () => { if (!busy()) hoverCable(p.cable_uid, true); })
+          .on('mouseout', () => { if (!busy()) hoverCable(p.cable_uid, false); });
+        paint(line);
       } else if (p.kind === 'pole') {
         const m = L.marker(ll(g.coordinates), {pane: 'points', icon: L.divIcon({className: 'fm-pole' + flag(p), iconSize: null})});
         m.fm = p; m.on('click', () => { if (!busy()) L.popup({offset: [0, -4]}).setLatLng(m.getLatLng()).setContent(popupPole(p)).openOn(map); });
@@ -119,6 +175,7 @@
       } else if (p.kind === 'muff') {
         // pmIgnore: муфту не двигают и не стирают инструментами карты; snapIgnore:false — к ней привязывается линия
         const m = L.marker(ll(g.coordinates), {pane: 'points', pmIgnore: true, snapIgnore: false, icon: L.divIcon({className: 'fm-muff' + flag(p), iconSize: null}), zIndexOffset: 500});
+        if (DRAFT && !p.draft) m.setOpacity(.4);
         m.fm = p; m.on('click', () => { if (busy()) return; openCard(`/cards/muff/${p.uid}`); focus(m.getLatLng()); }); label(m, p.number); m.addTo(layers.muffs);
       } else if (p.kind === 'node') {
         const m = L.marker(ll(g.coordinates), {pane: 'points', pmIgnore: true, snapIgnore: false, icon: L.divIcon({className: 'fm-node' + (p.crosses.length ? '' : ' empty') + flag(p), iconSize: null,
@@ -131,10 +188,15 @@
       }
     }
     legend(lays);
+    styleLines();
+    if (!first && !$('#draftErrors')?.open) refreshReview();
     if (first) {
       first = false;
       const b = L.featureGroup([layers.lines, layers.nodes, layers.muffs]).getBounds();
       if (b.isValid()) map.fitBounds(b, {padding: [40, 40]});
+      const target = new URLSearchParams(location.search);
+      if (target.has('focus')) focusObject(target.get('focus'), target.get('kind'));
+      $('#draftErrors')?.showModal();
     }
     if (EDIT && map.pm.globalEditModeEnabled()) { map.pm.disableGlobalEditMode(); map.pm.enableGlobalEditMode(); }
   }
@@ -149,12 +211,12 @@
   }
 
   function legend(lays) {
-    const sw = p => `<svg viewBox="0 0 34 12"><line x1="2" y1="6" x2="32" y2="6" stroke="${p.color}" stroke-width="3" ${p.dash ? `stroke-dasharray="${p.dash}"` : ''} stroke-linecap="round"/></svg>`;
+    const sw = p => `<svg viewBox="0 0 34 12"><line x1="2" y1="6" x2="32" y2="6" stroke="${esc(displayColor(p))}" stroke-width="3" ${p.dash ? `stroke-dasharray="${esc(p.dash)}"` : ''} stroke-linecap="round"/></svg>`;
     $('#legend').innerHTML = '<div class="t">Тип прокладки</div>' + [...lays.values()].map(p => `<div>${sw(p)}${esc(p.lay_name)}</div>`).join('') +
       '<div class="t">Объекты</div><div><span class="fm-muff" style="position:static;display:inline-block;margin:0!important"></span>Муфта</div>' +
       '<div><span class="fm-node" style="position:static;display:inline-block;margin:0!important;width:16px!important;height:16px!important;line-height:16px;font-size:10px">К</span>Здание</div>' +
       '<div><span class="fm-pole" style="position:static;display:inline-block;margin:0!important"></span>Опора</div>' +
-      (EDIT ? '<div><span style="display:inline-block;width:14px;height:14px;outline:2px dashed #c8371e"></span>В черновике</div>' : '');
+      (DRAFT ? '<div><span style="display:inline-block;width:14px;height:14px;outline:2px dashed #c8371e"></span>В черновике</div>' : '');
   }
 
   document.addEventListener('click', e => {
@@ -162,6 +224,47 @@
     if (c) { e.preventDefault(); map.closePopup(); openCard(c.dataset.card); }
   });
   document.addEventListener('fm:changed', () => load());
+  document.addEventListener('htmx:afterSwap', e => {
+    if (e.detail.target.id !== 'drawer') return;
+    const match = e.detail.pathInfo.requestPath.match(/^\/cards\/cable\/([^/?]+)/);
+    const previousCable = selectedCable;
+    selectedCable = match ? match[1] : null;
+    styleLines();
+    if (selectedCable && selectedCable !== previousCable) fitCable(selectedCable);
+  });
+
+  function fitCable(uid) {
+    const points = drawingData.filter(f => f.properties.cable_uid === uid).flatMap(f => f.geometry.coordinates.map(ll));
+    if (!points.length) return;
+    const sidebarWidth = innerWidth > 900 ? Math.min(1020, map.getSize().x * .64) : 0;
+    map.fitBounds(L.latLngBounds(points), {paddingBottomRight: [sidebarWidth + 26, 50],
+      paddingTopLeft: [26, 40], maxZoom: 18});
+  }
+
+  function focusObject(uid, kind) {
+    let objects = drawingData.filter(f => f.properties.uid === uid || f.properties.cable_uid === uid);
+    if (!objects.length && kind === 'cross') {
+      objects = drawingData.filter(f => f.properties.crosses?.some(c => c.uid === uid));
+    }
+    if (!objects.length) { toast('Объект отсутствует в этой версии карты'); return; }
+    const p = objects[0].properties;
+    kind ||= p.kind === 'segment' ? 'cable' : p.kind;
+    if (kind !== 'pole') openCard(`/cards/${kind}/${uid}`);
+    const points = objects.flatMap(f => f.geometry.type === 'Point' ? [ll(f.geometry.coordinates)] : f.geometry.coordinates.map(ll));
+    const b = L.latLngBounds(points);
+    if (kind === 'cable') fitCable(uid);
+    else {
+      map.setView(b.getCenter(), Math.max(map.getZoom(), 17));
+      if (kind !== 'pole') focus(b.getCenter());
+    }
+  }
+
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-focus]');
+    if (!b) return;
+    e.preventDefault();
+    focusObject(b.dataset.focus, b.dataset.focusKind);
+  });
 
   // «+ кросс» в карточке кросса: ещё один кросс в том же узле
   document.addEventListener('click', async e => {
@@ -222,6 +325,19 @@
     pointTool('Pole', 'Поставить опору', 'fm-ic-pole');
     pointTool('Muff', 'Поставить муфту на линию', 'fm-ic-muff');
     pointTool('Node', 'Поставить здание', 'fm-ic-node');
+    const toolLabels = [
+      ['.leaflet-pm-icon-polyline', 'Линия'], ['.fm-ic-pole', 'Опора'], ['.fm-ic-muff', 'Муфта'],
+      ['.fm-ic-node', 'Здание'], ['.leaflet-pm-icon-edit', 'Редактировать слой'],
+      ['.leaflet-pm-icon-delete', 'Удалить объект'],
+    ];
+    for (const [selector, name] of toolLabels) {
+      const icon = el.querySelector(selector);
+      const button = icon?.closest('a') || icon?.querySelector('a');
+      if (button) {
+        button.setAttribute('aria-label', name);
+        button.append(Object.assign(document.createElement('span'), {className: 'map-tool-label', textContent: name}));
+      }
+    }
     // во время рисования объекты сети не должны перехватывать мышь, иначе клик по кроссу/опоре
     // не становится точкой линии (привязка к ним работает по координатам и без этого)
     map.on('pm:globaldrawmodetoggled', e => el.classList.toggle('drawing', e.enabled));
@@ -237,8 +353,14 @@
           const coords = lls.map(p => [p.lng, p.lat]);
           // конец линии в здании: по умолчанию новый кросс, можно выбрать существующий
           const nodeAt = ll0 => {
-            let found = null;
-            layers.nodes.eachLayer(m => { if (m.fm && map.distance(m.getLatLng(), ll0) <= 30) found = m.fm; });
+            let found = null, nearest = 30;
+            layers.nodes.eachLayer(m => {
+              const d = map.distance(m.getLatLng(), ll0);
+              if (m.fm && d <= nearest) { found = m.fm; nearest = d; }
+            });
+            layers.muffs.eachLayer(m => {
+              if (map.distance(m.getLatLng(), ll0) <= nearest) found = null;
+            });
             return found;
           };
           const crossField = (name, label, node) => node ? [{name, label: `${label}: ${node.number} ${node.name}`, type: 'select', str: true,
@@ -249,11 +371,11 @@
             ...crossField('a_uid', 'Начало', nodeAt(lls[0])),
             ...crossField('b_uid', 'Конец', nodeAt(lls[lls.length - 1])),
             {name: 'mark_id', label: 'Марка кабеля', type: 'select', options: r.marks},
-            {name: 'owner_id', label: 'Владелец кабеля', type: 'select', options: r.orgs},
+            {name: 'owner_id', label: 'Владелец кабеля', type: 'select', options: r.cable_owners},
             {name: 'lay_id', label: 'Тип прокладки (отдельные пролёты можно поменять потом кликом по линии)', type: 'select', options: r.lays},
             {name: 'year', label: 'Год прокладки', type: 'number', value: new Date().getFullYear()},
             {name: 'pole_type_id', label: 'Тип новых опор на промежуточных точках', type: 'select', options: r.pole_types, showIf: {field: 'lay_id', values: air}},
-            {name: 'pole_owner_id', label: 'Владелец новых опор', type: 'select', options: [{id: '', name: '—'}, ...r.orgs], showIf: {field: 'lay_id', values: air}}]);
+            {name: 'pole_owner_id', label: 'Владелец новых опор', type: 'select', options: [{id: '', name: '—'}, ...r.pole_owners], showIf: {field: 'lay_id', values: air}}]);
           if (!v) return;
           const out = await api('POST', '/api/cables', {coords, ...v});
           toast(`Линия ${out.number} добавлена в черновик` + (out.new_crosses.length ? `, новые кроссы: ${out.new_crosses.join(', ')}` : '') +
@@ -264,7 +386,7 @@
           if (e.shape === 'Pole') {
             const v = await dialog('Новая опора', [
               {name: 'pole_type_id', label: 'Тип опоры', type: 'select', options: r.pole_types},
-              {name: 'owner_id', label: 'Владелец опоры', type: 'select', options: [{id: '', name: '—'}, ...r.orgs]},
+              {name: 'owner_id', label: 'Владелец опоры', type: 'select', options: [{id: '', name: '—'}, ...r.pole_owners]},
               {name: 'marking', label: 'Маркировка на месте'}]);
             if (!v) return;
             const out = await api('POST', '/api/poles', {lat, lon: lng, ...v});
@@ -273,7 +395,7 @@
             const v = await dialog('Муфта в пролёт', [{name: 'muff_type_id', label: 'Тип муфты', type: 'select', options: r.muff_types}]);
             if (!v) return;
             const out = await api('POST', '/api/muffs', {lat, lon: lng, ...v});
-            toast(`Муфта ${out.number} установлена, созданы прямые сварки`);
+            toast(`Муфта ${out.number} установлена`);
             openCard(`/cards/muff/${out.uid}`);
           } else if (e.shape === 'Node') {
             const ctIds = r.cross_types.map(x => x.id);
@@ -307,26 +429,56 @@
     });
     getRefs();
 
+    async function saveMove(url, payload) {
+      try {
+        return await api('PATCH', url, payload, {silent: true});
+      } catch (error) {
+        if (!error.affected?.length) throw error;
+        if (confirm(error.message + '. Продолжить?')) {
+          return await api('PATCH', url, {...payload, confirmed: error.affected}, {silent: true});
+        }
+        return null;
+      }
+    }
+
+    async function saveGeometry(url, payload, message, attachUid = null) {
+      if (savingGeometry) return;
+      savingGeometry = true;
+      try {
+        const saved = await saveMove(url, payload);
+        if (saved) {
+          if (attachUid) {
+            try { await api('POST', `/api/poles/${attachUid}/attach`, undefined, {silent: true}); }
+            catch { /* Отдельная опора может остаться вне линии. */ }
+          }
+          toast(message);
+        }
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        try { await load(); } finally { savingGeometry = false; }
+      }
+    }
+
     map.on('pm:globaleditmodetoggled', e => {
-      // в режиме правки прозрачная линия участка становится видимой — её вершины и двигаются
-      layers.lines.eachLayer(l => { if (l.fm) l.setStyle(e.enabled ? {opacity: .55, weight: 4} : {opacity: 0, weight: 14}); });
+      styleLines();
       if (!e.enabled) return;
       layers.lines.eachLayer(l => {
         if (!l.fm) return;
-        l.off('pm:edit').on('pm:edit', async () => {
-          try { await api('PATCH', `/api/segments/${l.fm.uid}`, {coords: l.getLatLngs().map(p => [p.lng, p.lat]), version: l.fm.version}); toast('Геометрия участка сохранена в черновике'); } catch (err) { /* */ }
-          load();
-        });
+        function save(ev) {
+          const index = ev.type === 'pm:markerdragend' ? ev.indexPath?.[0] : null;
+          saveGeometry(`/api/segments/${l.fm.uid}`, {
+            coords: l.getLatLngs().map(p => [p.lng, p.lat]), version: l.fm.version, moved_index: index ?? null
+          }, 'Геометрия сохранена в черновике');
+        }
+        l.off('pm:markerdragend pm:vertexadded pm:vertexremoved')
+          .on('pm:markerdragend pm:vertexadded pm:vertexremoved', save);
       });
       layers.poles.eachLayer(m => {
-        m.off('pm:edit').on('pm:edit', async () => {
+        m.off('pm:edit').on('pm:edit', () => {
           const {lat, lng} = m.getLatLng();
-          try {
-            await api('PATCH', `/api/poles/${m.fm.uid}`, {lat, lon: lng, version: m.fm.version});
-            try { await api('POST', `/api/poles/${m.fm.uid}/attach`, undefined, {silent: true}); toast(`${m.fm.number} — точка излома линии`); }
-            catch (err) { toast(`${m.fm.number} перемещена`); }
-          } catch (err) { /* */ }
-          load();
+          saveGeometry(`/api/poles/${m.fm.uid}`, {lat, lon: lng, version: m.fm.version},
+            `${m.fm.number} перемещена`, !m.fm.lines.length && !m.fm.has_muff ? m.fm.uid : null);
         });
       });
     });
@@ -345,6 +497,14 @@
     toast(`Черновик ${el.dataset.draft} на проверке — правка закрыта`);
   }
 
-  document.addEventListener('fm:closed', () => map.invalidateSize());
+  document.addEventListener('fm:closed', () => {
+    selectedCable = null;
+    map.invalidateSize();
+    if (EDIT && map.pm.globalEditModeEnabled()) {
+      map.pm.disableGlobalEditMode();
+      map.pm.enableGlobalEditMode();
+    }
+    styleLines();
+  });
   load();
 })();

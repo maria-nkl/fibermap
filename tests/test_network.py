@@ -207,7 +207,7 @@ def test_air_line_auto_poles(session, users):
               [m.lon + 40 * kx + 3 * kx, m.lat - 100 * k],  # в 3 м от существующей опоры — привязка к ней
               [m.lon + 30 * kx, m.lat - 200 * k],           # пусто — новая опора
               [node.lon, node.lat]]
-    cab = network.create_cable(session, d, coords, mark8, gs, air, pole_owner_id=gs)
+    cab = network.create_cable(session, d, coords, mark8, session.refs["orgs"]["sr"].id, air, pole_owner_id=gs)
     assert cab.new_poles == 1
     dv = NetView(session, d.id)
     assert len(dv.poles) == poles_before + 1

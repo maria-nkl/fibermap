@@ -1,35 +1,52 @@
 {% from "_card.html" import head, journal_list %}
 {% set base = '/cards/cable/' ~ c.uid %}
-{{ head('Линия', c.number, mark.name ~ ' · ' ~ mark.capacity ~ ' вол. · ' ~ v.orgs[c.owner_id].name, lock, draft, base, tab, [('info', 'Сведения'), ('fibers', 'Волокна'), ('jour', 'Журнал')], status=c.status) }}
+{{ head('Линия', c.number, v.cable_label(c.uid) ~ ' · ' ~ v.orgs[c.owner_id].name, lock, draft, base, tab, [('info', 'Сведения'), ('fibers', 'Волокна'), ('jour', 'Журнал')], status=c.status) }}
 <div class="dbody">
 {% if tab == 'info' %}
   <div class="stats">
     <div class="stat"><b>{{ total }} м</b><span>длина по карте</span></div>
     <div class="stat"><b>{{ segs|length }}</b><span>участков</span></div>
-    <div class="stat"><b>{{ mark.capacity }}</b><span>волокон</span></div>
+    <div class="stat"><b>{{ lease_capacity }}</b><span>волокон по всей линии</span></div>
     <div class="stat"><b>{{ CABLE_STATUSES[c.status] }}</b><span>статус</span></div>
+  </div>
+  <div class="h3">Схема линии</div>
+  <div class="route-diagram" aria-label="Схема линии от начала до конца">
+    {% for r in segs %}
+      {% if loop.first %}<div class="route-place">{{ v.place_label(r.sg.a_uid) }}</div>{% endif %}
+      <div class="route-span"><b>{{ r.len }} м</b><span>{{ v.seg_capacity(r.sg) }} вол. · {{ r.lay }}</span></div>
+      <div class="route-place">{{ v.place_label(r.sg.b_uid) }}</div>
+    {% endfor %}
   </div>
   <div class="h3">Участки</div>
   <div class="tw"><table class="tbl">
-    <thead><tr><th>№</th><th>Откуда → куда</th><th>Прокладка</th><th>Длина, м</th><th>Запас, м</th><th>Опоры</th></tr></thead>
-    <tbody>{% for r in segs %}<tr><td>{{ r.sg.n }}</td><td>{{ v.place_number(r.sg.a_uid) }} → {{ v.place_number(r.sg.b_uid) }}</td><td>{{ r.lay }}</td><td class="num">{{ r.len }}</td><td class="num">{{ r.sg.reserve_m or '—' }}</td><td>{{ r.poles|join(', ') or '—' }}</td></tr>{% endfor %}</tbody>
+    <thead><tr><th>№</th><th>Откуда → куда</th><th>Марка кабеля</th><th>Прокладка</th><th>Длина, м</th><th>Запас, м</th><th>Опоры</th></tr></thead>
+    <tbody>{% for r in segs %}<tr><td>{{ r.sg.n }}</td><td>{{ v.place_label(r.sg.a_uid) }} → {{ v.place_label(r.sg.b_uid) }}</td><td>
+    {% if editable %}<select aria-label="Марка кабеля на участке {{ r.sg.n }}" data-api-change="PATCH /api/segments/{{ r.sg.uid }}" data-field="mark_id">
+      <option value="">По линии · {{ mark.name }}</option>
+      {% for x in v.marks.values() if not x.is_deleted or x.id == r.sg.mark_id %}
+      <option value="{{ x.id }}" {{ 'selected' if x.id == r.sg.mark_id }}>{{ x.name }} · {{ x.capacity }} вол.</option>
+      {% endfor %}
+    </select>{% else %}{{ v.seg_mark(r.sg).name }}{% endif %}</td><td>{{ r.lay }}</td><td class="num">{{ r.len }}</td><td class="num">{{ r.sg.reserve_m or '—' }}</td><td>{{ r.poles|join(', ') or '—' }}</td></tr>{% endfor %}</tbody>
   </table></div>
-  <div class="h3">Владение волокнами</div>
+  <div class="h3">Аренда волокон</div>
   <div class="tw"><table class="tbl">
-    <thead><tr><th>Волокна</th><th>Организация</th><th>С</th><th>По</th><th>Основание</th></tr></thead>
+    <thead><tr><th>Волокна</th><th>Организация</th><th>С</th><th>По</th><th>Основание</th>{% if editable %}<th>Действие</th>{% endif %}</tr></thead>
     <tbody>
-      {% for o in owns %}<tr class="{{ 'muted' if o.date_to }}"><td>{{ o.f_from }}–{{ o.f_to }}</td><td>{{ v.orgs[o.org_id].name }}</td><td>{{ o.date_from.strftime('%d.%m.%Y') if o.date_from else '—' }}</td><td>{{ o.date_to.strftime('%d.%m.%Y') if o.date_to else 'действует' }}</td><td>{{ o.basis or '' }}</td></tr>{% endfor %}
-      <tr><td colspan="5" class="muted">Остальные волокна — владелец кабеля: {{ v.orgs[c.owner_id].name }}</td></tr>
+      {% for o in owns %}<tr class="{{ 'muted' if not o.active }}"><td>{{ o.f_from }}–{{ o.f_to }}</td><td>{{ v.orgs[o.org_id].name }}</td><td>{{ o.date_from.strftime('%d.%m.%Y') if o.date_from else '—' }}</td><td>{{ o.date_to.strftime('%d.%m.%Y') if o.date_to else 'без даты окончания' }}</td><td>{{ o.basis or '' }}</td>{% if editable %}<td><button class="btn sm" data-edit-lease="{{ o.uid }}"
+        data-lease='{{ {"f_from": o.f_from, "f_to": o.f_to, "org_id": o.org_id, "basis": o.basis,
+                         "date_from": o.date_from.isoformat() if o.date_from else "",
+                         "date_to": o.date_to.isoformat() if o.date_to else ""}|tojson }}'>Изменить</button></td>{% endif %}</tr>{% endfor %}
+      <tr><td colspan="{{ 6 if editable else 5 }}" class="muted">Остальные волокна — владелец кабеля: {{ v.orgs[c.owner_id].name }}</td></tr>
     </tbody>
   </table></div>
   {% if editable %}
   <form class="inline-form" data-api-form="POST /api/cables/{{ c.uid }}/ownership">
-    <b>Передать волокна</b>
-    <label>с <input name="f_from" type="number" min="1" max="{{ mark.capacity }}" required></label>
-    <label>по <input name="f_to" type="number" min="1" max="{{ mark.capacity }}" required></label>
+    <b>Добавить аренду</b>
+    <label>с <input name="f_from" type="number" min="1" max="{{ lease_capacity }}" required></label>
+    <label>по <input name="f_to" type="number" min="1" max="{{ lease_capacity }}" required></label>
     <select name="org_id">{% for o in v.orgs.values() if not o.is_deleted %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}</select>
     <input name="basis" placeholder="Основание (договор)">
-    <button class="btn pri">Передать</button>
+    <button class="btn pri">Добавить</button>
   </form>
   {% if c.status != 'decommissioned' %}
   <p class="row-actions"><button class="btn" data-api="POST /api/cables/{{ c.uid }}/decommission" data-confirm="Вывести {{ c.number }} из эксплуатации? После принятия черновика линия исчезнет с карты.">Вывести из эксплуатации</button></p>

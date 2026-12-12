@@ -10,7 +10,7 @@ from html import escape
 
 from app.services.view import NetView
 
-RH, HH, GB = 22, 48, 16
+RH, HH, GB = 27, 48, 16
 DARK_TEXT_ON = {"#ffffff", "#f2d21b", "#f08fb4", "#8e959c", "#19b5b0", "#f08a1c"}
 
 
@@ -22,7 +22,7 @@ def _tip(title: str, lines: list[str], ends: str | None) -> str:
     return _a(json.dumps({"t": title, "l": lines, "e": ends}, ensure_ascii=False))
 
 
-def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = True) -> str:
+def render(v: NetView, place_uid: str, width: int = 680, interactive: bool = True) -> str:
     kind = "muff" if v.is_muff(place_uid) else "cross"
     segs = [sg.uid for sg in v.segs_at(place_uid)]
     if kind == "muff":
@@ -39,10 +39,11 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
     busy = {c[1] for c in conns} | {c[2] for c in conns}
 
     W = width
-    gap = 80 if W < 560 else min(260, int(W * 0.28))
-    bw = min(300, (W - gap - 8) // 2)
+    gap = min(204, max(80, int(W * 0.30)))
+    bw = min(244, (W - gap - 8) // 2)
     xl, xr = 4, W - 4 - bw
     compact = bw < 200
+    caption_width = 220
     ends: dict[str, tuple[float, float, str]] = {}
     rows: list[str] = []
     nubs: list[str] = []
@@ -62,6 +63,18 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
                     f'</tspan></text><text x="{tx}" y="{y + 35}" font-size="12" fill="var(--muted)" '
                     f'text-anchor="{an}">{escape(t2)}</text>')
 
+    def caption(x: int, y: float, side: str, endpoints) -> None:
+        anchor, tx = ("end", x - 8) if side == "L" else ("start", x + bw + 8)
+        pair = endpoints if side == "L" else endpoints[::-1]
+        for j, (name, uid) in enumerate(pair):
+            text = name if len(name) <= 32 else name[:31] + "…"
+            label = (f'<text x="{tx}" y="{y - 2 + 12 * j}" text-anchor="{anchor}" font-size="12" '
+                     f'fill="var(--{"acc" if interactive and uid else "muted"})"><title>{escape(name)}</title>'
+                     f'{["←", "→"][j]} {escape(text)}</text>')
+            if interactive and uid:
+                label = f'<a href="/?focus={_a(uid)}" data-focus="{_a(uid)}" aria-label="{_a(name)}">{label}</a>'
+            rows.append(label)
+
     def ports_block(x: int, y: int, side: str) -> int:
         c = v.crosses[place_uid]
         ct = v.cross_types[c.cross_type_id]
@@ -75,6 +88,7 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
             conn = v.port_connector(c, p)
             if p.seg_uid:
                 fi = v.fiber(p.seg_uid, p.fiber)
+                caption(x, cy, side, v.fiber_endpoints(p.seg_uid, p.fiber, place_uid))
                 tip = _tip(f"Порт {p.n} · {conn}", [f"{v.seg_name(p.seg_uid)}, волокно {p.fiber} ({fi['name']})",
                                                      f"Владелец: {fi['owner']}"],
                            "Дальний конец: " + v.far(p.seg_uid, p.fiber, place_uid))
@@ -93,9 +107,9 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
     def seg_block(sid: str, x: int, y: int, side: str) -> int:
         sg = v.segments[sid]
         mark = v.seg_mark(sg)
-        far_p = v.place_number(v.other_end(sg, place_uid))
         lay = v.lay_label(sg)
-        header(x, y, side, v.seg_name(sid), f"{'от' if side == 'L' else 'на'} {far_p}",
+        title = v.cable_label(sg.cable_uid) if kind == "cross" else v.seg_name(sid)
+        header(x, y, side, title, "",
                mark.name + ("" if compact else f" · {lay}"))
         y += HH
         y0 = y
@@ -119,7 +133,9 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
             dx = x + 52 if side == "L" else x + bw - 52
             tx = x + 63 if side == "L" else x + bw - 63
             lx = inner - 12 if side == "L" else inner + 12
-            e1, e2 = v.ends(sid, f, place_uid)
+            endpoints = v.fiber_endpoints(sid, f, place_uid)
+            caption(x, cy, side, endpoints)
+            e1, e2 = (text for text, _ in endpoints)
             tip = _tip(f"{v.seg_name(sid)} · волокно {f}",
                        [f"Модуль {fi['module']} ({fi['module_name']}), волокно {fi['name']}",
                         f"Владелец: {fi['owner']}"], f"{e1} ⟷ {e2}")
@@ -190,6 +206,6 @@ def render(v: NetView, place_uid: str, width: int = 1040, interactive: bool = Tr
 
     tmp = '<path class="tmp" fill="none" stroke="var(--acc)" stroke-width="2.5" stroke-dasharray="6 4" d=""/>' \
         if interactive else ""
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="100%" '
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{-caption_width} 0 {W + 2 * caption_width} {H}" width="100%" '
             f'font-family="Schibsted Grotesk, Arial, sans-serif" data-kind="{kind}" data-place="{place_uid}">'
             f'<g>{"".join(rows)}</g><g>{"".join(cs)}</g><g>{"".join(nubs)}</g>{tmp}</svg>')

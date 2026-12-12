@@ -1,32 +1,26 @@
 {% extends "base.html" %}
+{% from "_card.html" import journal_list %}
 {% block title %}{{ d.number }} · Учёт ВОЛС{% endblock %}
 {% block content %}
 <main class="page">
+  {% if problems %}
+  <section class="note draft-problems"><h2>Ошибки черновика</h2>
+  <ul>{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul></section>
+  {% endif %}
   <p><a href="/drafts">← Черновики</a></p>
-  <h1>{{ d.number }} <span class="chip {{ 'draft' if d.status == 'draft' else ('rev' if d.status == 'review' else '') }}">{{ d.status_label }}</span></h1>
-  <p class="muted">{{ d.title or 'Без описания' }} · автор {{ d.author.full_name }} · создан {{ d.created_at.strftime('%d.%m.%Y %H:%M') }}{% if d.submitted_at %} · на проверку {{ d.submitted_at.strftime('%d.%m.%Y %H:%M') }}{% endif %}</p>
-  {% if d.comment %}<p class="note"><b>Комментарий:</b> {{ d.comment }}</p>{% endif %}
-
-  <h2>Изменения ({{ entries|length }})</h2>
-  {% if entries %}
-  <ul class="changes">{% for e in entries %}<li>{{ e }}</li>{% endfor %}</ul>
-  {% else %}<p class="muted">Изменений нет.</p>{% endif %}
-
+  <h1>{{ d.number }} <span class="chip {{ 'draft' if d.status == 'draft' else 'rev' }}">{{ d.status_label }}</span></h1>
+  <p>{{ d.title or 'Без описания' }} · {{ d.author.full_name }} · {{ d.created_at.strftime('%d.%m.%Y %H:%M') }}</p>
+  {% if d.comment %}<p class="note">{{ d.comment }}</p>{% endif %}
+  {% if d.status in ('draft', 'review') %}
   <div class="actions">
-    {% if user.can_edit and d.status in ('draft', 'review') %}
-      <form method="post" action="/drafts/{{ d.id }}/open"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Открыть на карте</button></form>
-    {% endif %}
-    {% if d.status == 'draft' and user.can_edit %}
-      <form method="post" action="/drafts/{{ d.id }}/submit"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn acc">Отправить на проверку</button></form>
-      <form method="post" action="/drafts/{{ d.id }}/cancel" onsubmit="return confirm('Отменить черновик {{ d.number }}? Изменения будут удалены.')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Отменить черновик</button></form>
-    {% endif %}
-    {% if d.status == 'review' and user.is_admin %}
-      <form method="post" action="/drafts/{{ d.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn pri">Принять</button></form>
-      <form method="post" action="/drafts/{{ d.id }}/return" class="inline-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="comment" placeholder="Комментарий (обязательно)" required><button class="btn">На доработку</button></form>
-    {% endif %}
-    {% if user.is_admin and d.status in ('draft', 'review') %}
-      <form method="post" action="/drafts/{{ d.id }}/cancel" class="inline-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="comment" placeholder="Причина снятия блокировки" required><button class="btn">Снять блокировку (отменить)</button></form>
+    <form method="post" action="/drafts/{{ d.id }}/open"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn pri">Открыть на карте</button></form>
+    {% if d.status == 'draft' and not user.is_admin %}
+    <form method="post" action="/drafts/{{ d.id }}/cancel" onsubmit="return confirm('Отменить черновик?')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Отменить черновик</button></form>
     {% endif %}
   </div>
+  <h2>Затронутые объекты</h2>
+  {% include "_draft_groups.html" %}
+  {% endif %}
+  {% if journal %}<h2>Журнал черновика</h2>{{ journal_list(journal) }}{% endif %}
 </main>
 {% endblock %}

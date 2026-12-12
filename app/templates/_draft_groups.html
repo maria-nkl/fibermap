@@ -1,0 +1,19 @@
+{% if groups %}
+<div class="review-groups">
+{% for g in groups %}
+  <details {% if not request.url.path in ('/', '/draft-panel') %}open{% endif %}>
+    <summary>{{ g.name }} · {{ g.entries|length }}</summary>
+    {% if g.kind %}
+    {% if request.url.path in ('/', '/draft-panel') %}
+    <button class="linkish" data-focus="{{ g.uid }}" data-focus-kind="{{ g.kind }}">Показать на карте</button>
+    {% else %}
+    <form method="post" action="/drafts/{{ d.id }}/open?focus={{ g.uid }}&amp;kind={{ g.kind }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="linkish">Показать на карте</button>
+    </form>
+    {% endif %}
+    {% endif %}
+    <ul class="changes">{% for e in g.entries %}<li>{{ e }}</li>{% endfor %}</ul>
+  </details>
+{% endfor %}
+</div>
+{% else %}<p class="muted">Изменений пока нет.</p>{% endif %}

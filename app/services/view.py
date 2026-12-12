@@ -53,7 +53,7 @@ class NetView:
         for o in owns.values():
             self.own_by_cable[o.cable_uid].append(o)
         for lst in self.own_by_cable.values():
-            lst.sort(key=lambda o: (o.date_to is not None, o.f_from))
+            lst.sort(key=lambda o: (not o.active, o.f_from))
 
     # ------------------------------------------------------------------ справочники
     @cached_property
@@ -100,7 +100,21 @@ class NetView:
             return self.muffs[uid].number
         if uid in self.crosses:
             return self.crosses[uid].number
-        return "?"
+        return "Конец не привязан"
+
+    def place_label(self, uid: str) -> str:
+        if uid in self.muffs:
+            return f"Муфта {self.muffs[uid].number}"
+        if uid in self.crosses:
+            node = self.nodes[self.crosses[uid].node_uid]
+            return node.name or node.address or node.number
+        return "Конец не привязан"
+
+    def cable_label(self, uid: str) -> str:
+        segs = self.segs_by_cable.get(uid, [])
+        if not segs:
+            return self.cables[uid].number
+        return f"{self.place_label(segs[0].a_uid)} — {self.place_label(segs[-1].b_uid)}"
 
     def place_xy(self, uid: str) -> list[float]:
         if uid in self.muffs:
@@ -195,7 +209,7 @@ class NetView:
 
     def fiber_owner(self, cable_uid: str, f: int) -> str:
         for o in self.own_by_cable.get(cable_uid, []):
-            if o.date_to is None and o.f_from <= f <= o.f_to:
+            if o.active and o.f_from <= f <= o.f_to:
                 return self.orgs[o.org_id].name
         return self.orgs[self.cables[cable_uid].owner_id].name
 
@@ -210,6 +224,39 @@ class NetView:
             if p.seg_uid == seg_uid and p.fiber == f:
                 return p
         return None
+
+    def far_endpoint(self, seg_uid: str, f: int, from_place: str) -> tuple[str, str, int]:
+        seen = set()
+        while (seg_uid, f, from_place) not in seen:
+            seen.add((seg_uid, f, from_place))
+            place = self.other_end(self.segments[seg_uid], from_place)
+            sp = self.splice_at(place, seg_uid, f)
+            if not sp:
+                return place, seg_uid, f
+            seg_uid, f = ((sp.b_seg, sp.b_fiber) if (sp.a_seg, sp.a_fiber) == (seg_uid, f)
+                          else (sp.a_seg, sp.a_fiber))
+            from_place = place
+        return "", seg_uid, f
+
+    def endpoint_caption(self, endpoint: tuple[str, str, int]) -> tuple[str, str]:
+        place, seg_uid, f = endpoint
+        if place in self.crosses:
+            node = self.nodes[self.crosses[place].node_uid]
+            port = self.port_at(place, seg_uid, f)
+            suffix = f" · порт {port.n}" if port else " · не подключено"
+            return (node.address or node.name or node.number) + suffix, node.uid
+        if place in self.muffs:
+            return f"Муфта {self.muffs[place].number} · лежит концом", place
+        return "Конец не привязан или волокно замкнуто", ""
+
+    def fiber_endpoints(self, seg_uid: str, f: int, place: str) -> tuple:
+        far = self.far_endpoint(seg_uid, f, place)
+        sp = self.splice_at(place, seg_uid, f)
+        here = (place, seg_uid, f)
+        if sp:
+            other = (sp.b_seg, sp.b_fiber) if (sp.a_seg, sp.a_fiber) == (seg_uid, f) else (sp.a_seg, sp.a_fiber)
+            here = self.far_endpoint(*other, place)
+        return self.endpoint_caption(far), self.endpoint_caption(here)
 
     def far(self, seg_uid: str, f: int, from_place: str, depth: int = 0) -> str:
         """Куда приходит волокно, если идти по участку от from_place (через сварки муфт)."""
